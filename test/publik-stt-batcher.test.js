@@ -68,11 +68,13 @@ test('reset drops pending audio (capture stopped)', () => {
   assert.equal(b.push(null), null);
 });
 
-test('main.js batches publik transcription and keeps listening through a passing publik error', () => {
+test('main.js batches every batch provider and keeps listening through a passing publik error', () => {
   const src = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8').replace(/\r\n/g, '\n');
-  assert.match(src, /const viaPublik = stt\.providers\[0\] === publik\.PUBLIK_PROVIDER;/);
+  const flush = src.slice(src.indexOf('async function flushChannel(channel) {'), src.indexOf('\n}\n', src.indexOf('async function flushChannel(channel) {')));
+  // No provider bypasses the batcher with raw 900 ms windows any more.
+  assert.doesNotMatch(flush, /viaPublik/);
   // While a request is in flight the window still goes into the batcher (feed), nothing is sent.
-  assert.match(src, /if \(viaPublik\) \{\n(?:    \/\/[^\n]*\n)+    if \(busy\) \{ publikSttBatchers\[channel\]\.feed\(windowPcm\); return; \}\n    pcm = publikSttBatchers\[channel\]\.push\(windowPcm\);/);
+  assert.match(flush, /\n  if \(busy\) \{ publikSttBatchers\[channel\]\.feed\(windowPcm\); return; \}\n  const pcm = publikSttBatchers\[channel\]\.push\(windowPcm\);/);
   assert.match(src, /publikSttBatchers\.you\.reset\(\); publikSttBatchers\.them\.reset\(\);/);
   const start = src.indexOf('function handleSttError(err, settings)');
   const body = src.slice(start, src.indexOf('\n}\n', start));

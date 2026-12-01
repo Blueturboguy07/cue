@@ -9,6 +9,7 @@
 //   llm.stream({ ..., signal: guard.signal });   // race against guard.expired
 //   guard.rearm();   // activity: wait another 25 s (answers only)
 //   guard.clear();   // the stream settled: stop the timer, keep the request
+//   guard.cancel('superseded');  // stop now: abort the request, reject `expired`
 function giveUpTimer(ms, message, timers = { setTimeout, clearTimeout }) {
   const controller = new AbortController();
   let timer = null;
@@ -28,8 +29,15 @@ function giveUpTimer(ms, message, timers = { setTimeout, clearTimeout }) {
     timers.clearTimeout(timer);
     timer = null;
   };
+  // A newer question replaced this one: give up right away, same as expiry.
+  const cancel = (reason = 'cancelled') => {
+    timers.clearTimeout(timer);
+    timer = null;
+    controller.abort(new Error(reason));
+    reject(new Error(reason));
+  };
   rearm();
-  return { signal: controller.signal, expired, rearm, clear };
+  return { signal: controller.signal, expired, rearm, clear, cancel };
 }
 
 module.exports = { giveUpTimer };
