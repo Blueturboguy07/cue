@@ -22,7 +22,7 @@ const publik = require('./src/publik-ui');
 // computer's key, GET /wallet and usage telemetry. Only this process holds
 // the key. The gate window is src/publik-gate.js.
 const publikModule = require('./src/publik');
-const { electronGateUI } = require('./src/publik-gate');
+const { electronGateUI, openSignInView } = require('./src/publik-gate');
 // Signed self-updates from publik's update feed (publik-updater.cjs, docs/updates.md).
 const { startUpdates } = require('./publik-updater.cjs');
 // What this build can do: `available` is true when the build carries a publik
@@ -1534,7 +1534,13 @@ ipcMain.on('publik:open', (_e, url) => {
   const s = store.getSettings();
   const target = publik.resolveOpenTarget(url, s.publik.claimUrl);
   if (!target) { recordEvent({ level: 'warn', event: 'publik_open_dropped', msg: '', frame: 'publik:open', context: {} }); return; }
-  shell.openExternal(target).catch(() => {});
+  // Sign-in and "Get a plan" stay inside cue: publik's embedded page in a window of cue's own. Only a
+  // link with no embedded page (the dashboard, a help page) goes to the browser.
+  publikModule.insideUrlFor(s.apiKeys.publik, target).then((inside) => {
+    if (!inside) return shell.openExternal(target).catch(() => {});
+    const { result } = openSignInView(inside, { parent: win && !win.isDestroyed() ? win : null, modal: false });
+    return result.then(() => publikRefreshWallet()).catch(() => {});
+  }).catch(() => { shell.openExternal(target).catch(() => {}); });
 });
 ipcMain.handle('capture:toggle', () => {
   const targetState = !desiredCaptureState;

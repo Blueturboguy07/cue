@@ -69,12 +69,13 @@ ${screen.note ? `<p class="note">${esc(screen.note)}</p>` : ""}
  * `parent`. Nothing leaves it: every new-window request is refused, and its session is in memory only
  * (a partition with no "persist:" prefix). `result` resolves "done" when the page reaches /embed/done
  * (the flow is over: signed in, and the plans were answered or not needed), else "closed".
- * `show: false` keeps the view off screen (the proof script uses it).
+ * `show: false` keeps the view off screen (the proof script uses it). `modal: false` keeps the view above
+ * `parent` without making it a sheet (the main window is an overlay).
  */
-function openSignInView(embedUrl, { parent = null, show = true } = {}) {
+function openSignInView(embedUrl, { parent = null, modal = true, show = true } = {}) {
   let outcome = "closed";
   const view = new BrowserWindow({
-    ...(parent ? { parent, modal: true } : {}), width: 480, height: 720, minWidth: 380, minHeight: 520,
+    ...(parent ? { parent, modal } : {}), width: 480, height: 720, minWidth: 380, minHeight: 520,
     show: false, title: "Sign in with publik", autoHideMenuBar: true, minimizable: false, maximizable: false, fullscreenable: false,
     webPreferences: { partition: "publik-embed", contextIsolation: true, nodeIntegration: false, sandbox: true },
   });

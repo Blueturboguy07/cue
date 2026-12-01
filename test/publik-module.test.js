@@ -177,7 +177,7 @@ test('the embedded sign-in closed by the person: the sign-in screen comes back w
 test('the gate window draws the embedded page in a sheet of its own: memory-only session, no new windows, done at /embed/done', () => {
   const gate = fs.readFileSync(path.join(__dirname, '..', 'src', 'publik-gate.js'), 'utf8');
   const signIn = gate.slice(gate.indexOf('function openSignInView('), gate.indexOf('function electronGateUI('));
-  assert.match(signIn, /parent, modal: true/);
+  assert.match(signIn, /parent, modal \} : \{\}/);
   assert.match(gate, /openSignInView\(embedUrl, \{ parent: win \}\)\.result/);
   assert.match(signIn, /partition: "publik-embed"/);
   assert.doesNotMatch(signIn, /persist:/);
@@ -186,6 +186,36 @@ test('the gate window draws the embedded page in a sheet of its own: memory-only
   assert.doesNotMatch(signIn, /openExternal/);
   assert.equal(require('../src/publik.js').embedUrlOf(null, 'https://publikhq.com/claim/AB12-CD34'), 'https://publikhq.com/embed/claim/AB12-CD34');
   assert.equal(require('../src/publik.js').embedUrlOf('https://evil.example/embed/claim/AB12-CD34', null), null);
+});
+
+test('a plan link and a sign-in link open inside cue: the embedded page of GET /wallet, never another site', async () => {
+  const { insideUrlFor } = require('../src/publik.js');
+  const real = globalThis.fetch;
+  let body = {};
+  let calls = 0;
+  globalThis.fetch = async () => { calls++; return new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } }); };
+  try {
+    const plan = 'https://publikhq.com/embed/plan/0b0f0c6e-58a1-4d0c-9a51-3f6f2f7d9e10.1900000000.' + '0'.repeat(40);
+    body = { claim_state: 'claimed', plan: { kind: 'none' }, balance_micros: 0, plan_embed_url: plan };
+    for (const link of ['https://publikhq.com/wallet/add', 'https://publikhq.com/pricing#plans', 'https://publikhq.com/wallet']) assert.equal(await insideUrlFor('k', link), plan, link);
+    body = { claim_state: 'anonymous', plan: { kind: 'none' }, balance_micros: 0, claim_url: 'https://publikhq.com/claim/AB12-CD34', embed_url: 'https://publikhq.com/embed/claim/AB12-CD34' };
+    assert.equal(await insideUrlFor('k', 'https://publikhq.com/claim/AB12-CD34'), 'https://publikhq.com/embed/claim/AB12-CD34');
+    // A plan page on another site is refused; an old server with no plan page gives null (the browser link stays).
+    body = { claim_state: 'claimed', plan: { kind: 'none' }, balance_micros: 0, plan_embed_url: 'https://evil.example/embed/plan/x' };
+    assert.equal(await insideUrlFor('k', 'https://publikhq.com/wallet/add'), null);
+    body = { claim_state: 'claimed', plan: { kind: 'none' }, balance_micros: 0 };
+    assert.equal(await insideUrlFor('k', 'https://publikhq.com/wallet/add'), null);
+    // Links with no embedded page, links off publik and a missing key never ask the wallet.
+    calls = 0;
+    assert.equal(await insideUrlFor('k', 'https://publikhq.com/dashboard'), null);
+    assert.equal(await insideUrlFor('k', 'https://evil.example/wallet/add'), null);
+    assert.equal(await insideUrlFor('', 'https://publikhq.com/wallet/add'), null);
+    assert.equal(calls, 0);
+  } finally { globalThis.fetch = real; }
+  const main = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
+  const open = main.slice(main.indexOf("ipcMain.on('publik:open'"), main.indexOf("ipcMain.handle('capture:toggle'"));
+  assert.match(open, /insideUrlFor\(s\.apiKeys\.publik, target\)/);
+  assert.match(open, /openSignInView\(inside, \{ parent: win && !win\.isDestroyed\(\) \? win : null, modal: false \}\)/);
 });
 
 test('a signed-in person with no plan and no balance sees no screen: the choice publik is stored', async () => {

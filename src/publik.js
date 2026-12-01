@@ -152,6 +152,26 @@ function gateScreen(id, w, note = null, message) {
     buttons: [{ action: "connect", label: "Connect your plan" }, { action: "own_key", label: "Use my own key" }] };
 }
 
+/**
+ * The publik page to show INSIDE the app for a link the app is about to open, or null (then the link goes
+ * to the browser). A sign-in link becomes the embedded sign-in; a plan or credit link becomes the embedded
+ * plans page (`plan_embed_url` of GET /wallet, read now: its ticket lasts 30 minutes).
+ */
+async function insideUrlFor(key, target) {
+  let path;
+  try { const u = new URL(String(target)); if (u.origin !== new URL(ORIGIN).origin) return null; path = u.pathname; } catch { return null; }
+  const money = path === "/wallet" || path === "/wallet/add" || path === "/pricing";
+  if (!money && !path.startsWith("/claim/")) return null;
+  if (!key) return null;
+  try {
+    const { wallet: w } = await readWallet(key);
+    if (!w) return null;
+    if (w.claim_state !== "claimed") return embedUrlOf(w.embed_url, w.claim_url);
+    const u = new URL(String(w.plan_embed_url));
+    return u.origin === new URL(ORIGIN).origin && u.pathname.startsWith("/embed/plan/") ? u.toString() : null;
+  } catch { return null; }
+}
+
 /** Show a screen; with `until`, also poll GET /wallet every 3 s for at most 10 minutes. "done": the poll saw it; "timeout": it did not. */
 async function ask(ui, screen, key, until) {
   const stop = new AbortController();
@@ -319,5 +339,5 @@ async function search(p, q, count = 10) {
 module.exports = {
   APP_SLUG, APP_VERSION, USES_AI, DEFAULT_BASE_URL, MODELS, hasAppToken, credentialPath, readCredential, setChoice,
   resolveProvider, provision, readWallet, gateScreen, ensureSignedIn, selfTest, terminalUI, startTelemetry,
-  clientConfig, topUpUrlFrom402, search, embedUrlOf,
+  clientConfig, topUpUrlFrom402, search, embedUrlOf, insideUrlFor,
 };
