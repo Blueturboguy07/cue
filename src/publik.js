@@ -109,7 +109,7 @@ async function provision() {
     const body = await res.json().catch(() => ({}));
     const key = body.key ?? (res.status === 200 ? prior?.key ?? null : null);
     if ((res.status === 201 || res.status === 200) && key) {
-      const c = { key, base_url: body.base_url ?? DEFAULT_BASE_URL, install_id: body.install_id ?? installId, claim_url: body.claim_url ?? null, choice: prior?.choice ?? null };
+      const c = { key, base_url: body.base_url ?? DEFAULT_BASE_URL, install_id: body.install_id ?? installId, claim_url: body.claim_url ?? null, embed_url: body.embed_url ?? null, choice: prior?.choice ?? null };
       writeCredential(c); // the key reaches disk before anything else sees it
       return c;
     }
@@ -128,11 +128,22 @@ async function readWallet(key) {
 }
 
 const dollars = (micros) => `$${(micros / 1_000_000).toFixed(2)}`;
+/** The embedded sign-in page of this install: `embed_url`, or the claim URL moved to /embed/claim/. Only a publikhq.com (ORIGIN) page. */
+function embedUrlOf(embedUrl, claimUrl) {
+  for (const candidate of [embedUrl, typeof claimUrl === "string" ? claimUrl.replace("/claim/", "/embed/claim/") : null]) {
+    try {
+      const u = new URL(String(candidate));
+      if (u.origin === new URL(ORIGIN).origin && u.pathname.startsWith("/embed/claim/")) return u.toString();
+    } catch { /* not a URL */ }
+  }
+  return null;
+}
+
 /** The words of the gate. The same in every publik module. */
 function gateScreen(id, w, note = null, message) {
   if (id === "unreachable") return { id, title: "Sign in with publik", body: message ?? "publik is not reachable. Check your connection.", note, buttons: [{ action: "retry", label: "Retry" }] };
   if (id === "sign_in") return { id, title: "Sign in with publik", note, buttons: [{ action: "sign_in", label: "Sign in with publik" }],
-    body: "This app uses your publik account. Click Sign in with publik, then sign in in your browser. This window continues when you are signed in." };
+    body: "This app uses your publik account. Click Sign in with publik and sign in here. No browser opens." };
   const who = w?.account?.handle ? `You are signed in as @${w.account.handle}.` : "You are signed in to publik.";
   if (!w || (w.plan.kind === "none" && w.balance_micros === 0)) return { id, title: "Choose how to pay for AI", note,
     body: `${who} This app uses AI. Get a publik plan, or use your own key.`, buttons: [{ action: "get_plan", label: "Get a plan" }, { action: "own_key", label: "Use my own key" }] };
@@ -182,7 +193,19 @@ async function ensureSignedIn(ui = terminalUI()) {
     if (!w) { await ask(ui, gateScreen("unreachable", null, null, r.message ?? undefined)); continue; }
     if (w.claim_state !== "claimed") {
       const a = await ask(ui, gateScreen("sign_in", w, signNote), c.key, signPoll ? (x) => x.claim_state === "claimed" : undefined);
-      if (a === "sign_in") { ui.openUrl(w.claim_url ?? c.claim_url ?? `${ORIGIN}/wallet`); signNote = "Waiting for you to sign in in your browser."; signPoll = true; }
+      if (a === "sign_in") {
+        // The embedded sign-in (publikhq.com/embed/claim/<CODE>): the whole flow runs in a web view inside the app.
+        // It ends at /embed/done, not when GET /wallet first says "claimed": the plans can still be on screen.
+        const embed = embedUrlOf(w.embed_url ?? c.embed_url, w.claim_url ?? c.claim_url);
+        if (typeof ui.signIn === "function" && embed) {
+          const r = await ui.signIn(embed);
+          signNote = r === "done" ? null : "Sign-in was closed. Click Sign in with publik to try again.";
+          signPoll = false;
+        } else {
+          // A UI with no window of its own (a terminal) keeps the link in the browser.
+          ui.openUrl(w.claim_url ?? c.claim_url ?? `${ORIGIN}/wallet`); signNote = "Waiting for you to sign in in your browser."; signPoll = true;
+        }
+      }
       if (a === "timeout") { signNote = "No sign-in after 10 minutes. Click Sign in with publik to try again."; signPoll = false; }
       continue;
     }
@@ -296,5 +319,5 @@ async function search(p, q, count = 10) {
 module.exports = {
   APP_SLUG, APP_VERSION, USES_AI, DEFAULT_BASE_URL, MODELS, hasAppToken, credentialPath, readCredential, setChoice,
   resolveProvider, provision, readWallet, gateScreen, ensureSignedIn, selfTest, terminalUI, startTelemetry,
-  clientConfig, topUpUrlFrom402, search,
+  clientConfig, topUpUrlFrom402, search, embedUrlOf,
 };

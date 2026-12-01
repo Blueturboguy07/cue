@@ -42,6 +42,7 @@ const m = require(process.env.PUBLIK_MODULE);
     },
     openUrl(url) { console.log('OPEN ' + url); }
   };
+  if (process.env.EMBED) ui.signIn = (url) => { console.log('EMBED ' + url); return Promise.resolve(process.env.EMBED); };
   const gate = await m.ensureSignedIn(ui);
   console.log('GATE ' + JSON.stringify({ choice: gate.choice, handle: gate.wallet.account && gate.wallet.account.handle }));
   console.log('PROVIDER ' + m.resolveProvider(null).kind);
@@ -150,6 +151,41 @@ test('the gate: sign in, then straight in with publik (no pay screen); telemetry
   assert.equal(installs.app_slug, SLUG);
   assert.equal(installs.app_version, VERSION);
   assert.equal(installs.app_token, 'pat_gatetest');
+});
+
+test('the embedded sign-in: the gate shows the publik page inside the app and never opens the browser', async () => {
+  fresh();
+  wallets = [anonymous, claimedEmpty];
+  const { out } = await run({ EMBED: 'done', STAY_MS: '600' });
+  assert.deepEqual(out.filter((l) => l.startsWith('EMBED ')), [`EMBED ${origin}/embed/claim/abc`]);
+  assert.deepEqual(out.filter((l) => l.startsWith('OPEN ')), [], 'no browser');
+  const seen = screens(out);
+  assert.equal(seen.length, 1, 'one sign-in screen, then the app');
+  assert.match(seen[0].body, /sign in here\. No browser opens\./);
+  assert.ok(out.includes('GATE {"choice":"publik","handle":"mann"}'), out.join('\n'));
+});
+
+test('the embedded sign-in closed by the person: the sign-in screen comes back with a note, and there is still no browser', async () => {
+  fresh();
+  wallets = [anonymous];
+  const { out } = await run({ EMBED: 'closed', SCREEN_LIMIT: '1', PRESS: JSON.stringify({}) });
+  const seen = screens(out);
+  assert.equal(seen[1].note, 'Sign-in was closed. Click Sign in with publik to try again.');
+  assert.deepEqual(out.filter((l) => l.startsWith('OPEN ')), []);
+});
+
+test('the gate window draws the embedded page in a sheet of its own: memory-only session, no new windows, done at /embed/done', () => {
+  const gate = fs.readFileSync(path.join(__dirname, '..', 'src', 'publik-gate.js'), 'utf8');
+  const signIn = gate.slice(gate.indexOf('function openSignInView('), gate.indexOf('function electronGateUI('));
+  assert.match(signIn, /parent, modal: true/);
+  assert.match(gate, /openSignInView\(embedUrl, \{ parent: win \}\)\.result/);
+  assert.match(signIn, /partition: "publik-embed"/);
+  assert.doesNotMatch(signIn, /persist:/);
+  assert.match(signIn, /setWindowOpenHandler\(\(\) => \(\{ action: "deny" \}\)\)/);
+  assert.match(signIn, /startsWith\("\/embed\/done"\)/);
+  assert.doesNotMatch(signIn, /openExternal/);
+  assert.equal(require('../src/publik.js').embedUrlOf(null, 'https://publikhq.com/claim/AB12-CD34'), 'https://publikhq.com/embed/claim/AB12-CD34');
+  assert.equal(require('../src/publik.js').embedUrlOf('https://evil.example/embed/claim/AB12-CD34', null), null);
 });
 
 test('a signed-in person with no plan and no balance sees no screen: the choice publik is stored', async () => {
