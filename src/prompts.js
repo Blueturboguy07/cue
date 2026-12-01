@@ -5,14 +5,28 @@
 
 const { appendAiRules } = require('./profile-context');
 
+// `marked` is the same text with low-confidence words wrapped as [word?];
+// the model sees it, the on-screen transcript shows the clean `text`.
 function formatTranscript(turns, limit) {
   const recent = limit ? turns.slice(-limit) : turns;
-  return recent.map((t) => (t.channel === 'them' ? 'Them: ' : 'You: ') + t.text).join('\n');
+  return recent.map((t) => (t.channel === 'them' ? 'Them: ' : 'You: ') + (t.marked || t.text)).join('\n');
 }
 
+// The transcript is speech-to-text output, often of accented speech over a
+// call. Without this, the model answers the literal mis-transcription
+// ("tell me about cuban eighties" instead of Kubernetes) or stalls on it.
+const TRANSCRIPT_NOTE =
+  'About the conversation text: it is a live machine transcript. Speakers may have accents or poor audio, so expect ' +
+  'misheard words, phonetic misspellings, and missing words (e.g. "cuban eighties" = Kubernetes, "sequel" = SQL, ' +
+  '"react native" vs "reactive"). Words written like [word?] were unclear to the transcriber. Work out what was most ' +
+  'likely meant from context, the topic, the role, and the candidate\'s background, and answer that. Never answer the ' +
+  'garbled wording literally and never comment on transcription quality. Only if the question is genuinely ambiguous, ' +
+  'begin with one short line "(Assuming they asked: …)" and then answer.';
+
 function buildSystem(base, contextBlock) {
-  if (!contextBlock) return base;
-  return contextBlock + '\n\n' + base;
+  const prompt = base + '\n\n' + TRANSCRIPT_NOTE;
+  if (!contextBlock) return prompt;
+  return contextBlock + '\n\n' + prompt;
 }
 
 // Apply AI rules to a system prompt if the mode wants them. LeetCode returns
@@ -180,4 +194,4 @@ const MODES = {
   }
 };
 
-module.exports = { MODES, formatTranscript };
+module.exports = { MODES, formatTranscript, TRANSCRIPT_NOTE };

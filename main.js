@@ -725,10 +725,13 @@ function initStreamingSTT() {
   ['you', 'them'].forEach((channel) => {
     let instance = null; // set below; lets the callbacks tell a stale instance from the live one
     const sttInstance = createStreamingSTT(settings, channel, {
-      onTranscript: (ch, text) => {
+      onTranscript: (ch, text, meta) => {
         if (instance && streamingSTT[ch] !== instance) return; // stale instance after a stop/start
 
         const turn = { channel: ch, text, ts: Date.now() };
+        // meta.marked: the same words with unclear ones as [word?]. Only the
+        // model sees it (src/prompts.js formatTranscript); the UI shows `text`.
+        if (meta && meta.marked) turn.marked = meta.marked;
         pushTranscript(turn);
         send('transcript', turn);
         send('stt:final', { channel: ch, text });

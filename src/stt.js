@@ -22,6 +22,19 @@ function looksLikeHallucination(raw) {
   return artifacts.has(t);
 }
 
+// Proper nouns the conversation is likely to hold (companies, products,
+// tools, names from the resume / job description / prep notes), then the
+// shared tech vocabulary. Accented speech is misheard most on exactly these
+// words, so they go to every provider that takes hints (Deepgram keyterms,
+// the Gemini fallback prompt).
+function extractVocabTerms(settings, limit = 60) {
+  const s = settings || {};
+  const text = [s.resumeText, s.jobDescription, s.whyCompany, s.starStories].filter(Boolean).join(' ');
+  const proper = text.match(/\b([A-Z][a-zA-Z0-9+.#]{2,}|[A-Z]{2,6})\b/g) || [];
+  const base = BASE_VOCAB.split(',').map((t) => t.trim()).filter(Boolean);
+  return Array.from(new Set([...proper, ...base])).slice(0, limit);
+}
+
 function buildVocabPrompt(settings) {
   const s = settings || {};
   const text = (s.resumeText || '') + ' ' + (s.jobDescription || '');
@@ -71,7 +84,7 @@ const TRANSCRIBE_MODEL_COOLDOWN_MS = 60000;
 let transcribeModelDownUntil = 0;
 
 // Split from transcribeGemini so tests can pass a fake client.
-async function transcribeGeminiWith(ai, wav, now = Date.now()) {
+async function transcribeGeminiWith(ai, wav, now = Date.now(), terms = []) {
   const audio = { inlineData: { mimeType: 'audio/wav', data: wav.toString('base64') } };
   if (now >= transcribeModelDownUntil) {
     try {
@@ -92,16 +105,25 @@ async function transcribeGeminiWith(ai, wav, now = Date.now()) {
   const res = await ai.models.generateContent({
     model: CURRENT_GEMINI_DEFAULT,
     contents: [{ role: 'user', parts: [
-      { text: 'Transcribe this audio verbatim. Return only the spoken words with no commentary. If there is no clear speech, return an empty response.' },
+      { text: geminiTranscribeInstruction(terms) },
       audio
     ] }]
   });
   return extractGeminiTranscript(res);
 }
 
-async function transcribeGemini(apiKey, wav) {
+// The chat-model fallback's instruction: accents and call audio are expected,
+// and the likely names / terms are listed so they are spelled right.
+function geminiTranscribeInstruction(terms) {
+  let text = 'Transcribe this English audio verbatim. The speaker may have a strong accent or the audio may be a ' +
+    'compressed call; use context to choose the correct words and spell names and technical terms properly.';
+  if (terms && terms.length) text += ' Terms that may come up: ' + terms.join(', ') + '.';
+  return text + ' Return only the spoken words with no commentary. If there is no clear speech, return an empty response.';
+}
+
+async function transcribeGemini(apiKey, wav, terms) {
   const { GoogleGenAI } = require('@google/genai');
-  return transcribeGeminiWith(new GoogleGenAI({ apiKey }), wav);
+  return transcribeGeminiWith(new GoogleGenAI({ apiKey }), wav, Date.now(), terms);
 }
 
 // whisper-1 answers in verbose_json with the clip's real duration, so the
@@ -199,6 +221,15 @@ function createSTT(settings) {
   const keys = settings.apiKeys || {};
   const selectedProvider = settings.sttProvider || 'auto';
   const vocabPrompt = buildVocabPrompt(settings);
+  const vocabTerms = extractVocabTerms(settings, 40);
+  // A piece that starts at a cut (main.js passes opts.context) is read with
+  // the text before it, as publik already did: an accent, a name's spelling
+  // and the half-finished sentence carry across the cut.
+  const whisperWithContext = async (opts, send) => {
+    const context = opts && opts.context;
+    const text = await send(promptWithContext(vocabPrompt, context));
+    return context ? continuedText(text, context) : text;
+  };
   const chain = [];
   // 'auto' for the own-key providers below; off while publik owns Auto.
   const ownAuto = selectedProvider === 'auto' && !publikOwnsAutoAudio(settings);
@@ -206,11 +237,14 @@ function createSTT(settings) {
   // that id back to the user instead of a hardcoded one they never picked.
   if ((ownAuto || selectedProvider === 'openai') && keys.openai) {
     const model = settings.sttModel || 'whisper-1';
-    chain.push({ p: 'openai', m: model, fn: (wav) => transcribeOpenAI(keys.openai, wav, model, undefined, vocabPrompt) });
+    chain.push({ p: 'openai', m: model, fn: (wav, opts) => whisperWithContext(opts, (prompt) => transcribeOpenAI(keys.openai, wav, model, undefined, prompt)) });
   }
   if ((ownAuto || selectedProvider === 'groq') && keys.groq) {
-    const model = 'whisper-large-v3-turbo';
-    chain.push({ p: 'groq', m: model, fn: (wav) => transcribeOpenAI(keys.groq, wav, model, 'https://api.groq.com/openai/v1', vocabPrompt) });
+    // whisper-large-v3, not -turbo: turbo's pruned decoder loses accuracy on
+    // accented English, and Groq still answers the full model in well under
+    // a second for a sentence.
+    const model = 'whisper-large-v3';
+    chain.push({ p: 'groq', m: model, fn: (wav, opts) => whisperWithContext(opts, (prompt) => transcribeOpenAI(keys.groq, wav, model, 'https://api.groq.com/openai/v1', prompt)) });
   }
   if ((ownAuto || selectedProvider === 'gemini') && keys.gemini) {
     // transcribeGemini always tries the dedicated GEMINI_TRANSCRIBE_MODEL first
@@ -218,7 +252,7 @@ function createSTT(settings) {
     // here is just what error messages/`stt.models` report, resolved the same
     // way the chat path picks a model.
     const model = resolveGeminiModel(settings);
-    chain.push({ p: 'gemini', m: model, fn: (wav) => transcribeGemini(keys.gemini, wav) });
+    chain.push({ p: 'gemini', m: model, fn: (wav) => transcribeGemini(keys.gemini, wav, vocabTerms) });
   }
   // Custom (OpenAI-compatible) endpoint: same shape as the Groq branch above,
   // just pointed at the user's own Base URL. Deliberately NOT part of 'auto' —
@@ -226,7 +260,7 @@ function createSTT(settings) {
   // the audio-transcription API at all, so this only fires on an explicit
   // choice, and only once both the URL and the key it needs are actually set.
   if (selectedProvider === 'custom' && keys.custom && settings.baseUrl) {
-    chain.push({ p: 'custom', fn: (wav) => transcribeOpenAI(keys.custom, wav, settings.sttModel, settings.baseUrl, vocabPrompt) });
+    chain.push({ p: 'custom', fn: (wav, opts) => whisperWithContext(opts, (prompt) => transcribeOpenAI(keys.custom, wav, settings.sttModel, settings.baseUrl, prompt)) });
   }
   if (keys.openai && chain.length > 1) chain.unshift(chain.splice(chain.findIndex((c) => c.p === 'openai'), 1)[0]);
   // publik API: the transcription path for a person who runs cue on publik
@@ -294,4 +328,4 @@ function createSTT(settings) {
   };
 }
 
-module.exports = { createSTT, publikTranscription, publikOwnsAutoAudio, PUBLIK_STT_MODEL, PUBLIK_STT_CLIENT, retryAfterHeaderMs, promptWithContext, continuedText, CONTEXT_CHARS, looksLikeHallucination, buildVocabPrompt, transcribeGemini, transcribeGeminiWith, extractGeminiTranscript };
+module.exports = { createSTT, extractVocabTerms, geminiTranscribeInstruction, publikTranscription, publikOwnsAutoAudio, PUBLIK_STT_MODEL, PUBLIK_STT_CLIENT, retryAfterHeaderMs, promptWithContext, continuedText, CONTEXT_CHARS, looksLikeHallucination, buildVocabPrompt, transcribeGemini, transcribeGeminiWith, extractGeminiTranscript };
