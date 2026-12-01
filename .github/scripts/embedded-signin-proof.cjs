@@ -65,7 +65,8 @@ async function readCode() {
   try {
     const gateT = await waitTarget((t) => t.url.startsWith('data:text/html') && decodeURIComponent(t.url).includes('Sign in with publik'), 90_000, 'the sign-in gate');
     const gate = cdp(gateT.webSocketDebuggerUrl);
-    const body = await gate.js('document.body.innerText');
+    await waitJs(gate, 'document.querySelector("button.primary")', 30_000);
+    const body = await gate.js('document.body.textContent');
     check('the gate says the sign-in is inside cue', /sign in here\. No browser opens\./.test(body || ''), (body || '').replace(/\s+/g, ' ').slice(0, 160));
     await gate.js('document.querySelector("button.primary").click()');
 
