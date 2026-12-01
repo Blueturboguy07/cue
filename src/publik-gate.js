@@ -80,6 +80,8 @@ function openSignInView(embedUrl, { parent = null, show = true } = {}) {
   });
   view.setMenuBarVisibility(false);
   view.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+  // Only web pages load here: a link with another scheme cannot start another app.
+  view.webContents.on("will-navigate", (e, url) => { if (!/^https:\/\//i.test(String(url))) e.preventDefault(); });
   const seen = (url) => {
     if (isPublikPage(url) && new URL(url).pathname.startsWith("/embed/done")) {
       outcome = "done";
