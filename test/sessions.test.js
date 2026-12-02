@@ -87,3 +87,45 @@ test('empty directory lists nothing', () => {
   const store = createSessionStore({ dir: path.join(os.tmpdir(), 'cue-missing-' + Date.now()) });
   assert.deepStrictEqual(store.list(), []);
 });
+
+test('a turn with no status is saved as complete', () => {
+  const { store } = tmpStore();
+  const id = store.appendTurn(null, { mode: 'ask', question: 'Q', answer: 'A' });
+  assert.strictEqual(store.get(id).turns[0].status, 'complete');
+  assert.strictEqual(store.get(id).turns[0].error, undefined);
+});
+
+test('a stopped turn keeps the partial answer and its error', () => {
+  const { store } = tmpStore();
+  const id = store.appendTurn(null, { mode: 'assist', question: 'Q', answer: 'partly', status: 'stopped', error: 'the model stopped responding (timed out).' });
+  const turn = store.get(id).turns[0];
+  assert.strictEqual(turn.status, 'stopped');
+  assert.strictEqual(turn.answer, 'partly');
+  assert.strictEqual(turn.error, 'the model stopped responding (timed out).');
+});
+
+test('a failed turn is kept with no answer', () => {
+  const { store } = tmpStore();
+  const id = store.appendTurn(null, { mode: 'ask', question: 'Lost question', answer: '', status: 'failed', error: 'HTTP 500' });
+  const turn = store.get(id).turns[0];
+  assert.strictEqual(turn.status, 'failed');
+  assert.strictEqual(turn.question, 'Lost question');
+  assert.strictEqual(turn.answer, '');
+});
+
+test('an unknown status falls back to complete', () => {
+  const { store } = tmpStore();
+  const id = store.appendTurn(null, { question: 'Q', answer: 'A', status: 'bogus' });
+  assert.strictEqual(store.get(id).turns[0].status, 'complete');
+});
+
+test('a slide caption is saved with its screenshot', () => {
+  const { store } = tmpStore();
+  const id = store.appendTurn(null, { mode: 'slide', question: '', answer: 'Slide: pricing table', imageDataUrl: PNG });
+  const turn = store.get(id).turns[0];
+  assert.strictEqual(turn.mode, 'slide');
+  assert.strictEqual(turn.answer, 'Slide: pricing table');
+  assert.ok(turn.image);
+  assert.ok(store.imageDataUrl(id, turn.id).startsWith('data:image/png;base64,'));
+});
+

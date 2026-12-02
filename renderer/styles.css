@@ -526,6 +526,11 @@ button:focus { outline: none; }
 .sess-a { font-size: 13px; color: var(--tx-1); white-space: pre-wrap; line-height: 1.45; }
 .sess-shot { max-width: 100%; border-radius: 8px; cursor: zoom-in; border: 1px solid rgba(255,255,255,0.1); }
 .sess-time { font-size: 11px; color: rgba(255,255,255,0.45); }
+.sess-status { font-size: 10px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; align-self: flex-start; padding: 2px 7px; border-radius: var(--r-pill); background: rgba(255,255,255,0.1); color: rgba(255,255,255,0.7); }
+.sess-status.stopped { background: rgba(234,179,8,0.18); color: #facc15; }
+.sess-status.failed { background: rgba(255,80,80,0.18); color: #fca5a5; }
+.sess-status.slide { background: rgba(96,165,250,0.18); color: #93c5fd; }
+.sess-err { font-size: 12px; color: #fca5a5; white-space: pre-wrap; }
 
 
 /* Tab bar */

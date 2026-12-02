@@ -6,6 +6,7 @@ const path = require('path');
 const crypto = require('crypto');
 
 const TITLE_CHARS = 60;
+const STATUSES = ['complete', 'stopped', 'failed'];
 
 function createSessionStore({ dir }) {
   const UUID = /^[0-9a-f-]{36}$/;
@@ -41,9 +42,11 @@ function createSessionStore({ dir }) {
   }
 
   return {
-    // Appends one completed question/answer turn. Creates a session when id is null.
+    // Appends one question/answer turn. Creates a session when id is null.
+    // status: 'complete' (default), 'stopped' (an answer began but was cut off)
+    // or 'failed' (no answer came back). error: the reason, when there is one.
     // Returns the session id the turn was stored under.
-    appendTurn(id, { mode, question, answer, imageDataUrl }) {
+    appendTurn(id, { mode, question, answer, imageDataUrl, status, error }) {
       const now = Date.now();
       let session = id ? readSession(id) : null;
       if (!session) {
@@ -61,8 +64,10 @@ function createSessionStore({ dir }) {
         mode: mode || '',
         question: question || '',
         answer: answer || '',
+        status: STATUSES.includes(status) ? status : 'complete',
         image: saveImage(session.id, imageDataUrl)
       };
+      if (error) turn.error = String(error).slice(0, 300);
       if (!session.title) {
         const text = (turn.question || turn.answer).trim();
         session.title = text.length > TITLE_CHARS ? text.slice(0, TITLE_CHARS) + '…' : (text || 'Untitled session');

@@ -1524,14 +1524,19 @@
     for (const turn of session.turns) {
       const box = makeEl('div', 'sess-turn');
       box.appendChild(makeEl('div', 'sess-time', sessionTime(turn.at)));
+      // Older turns have no status: they were saved only when complete.
+      const status = turn.status || 'complete';
+      const tag = turn.mode === 'slide' ? 'slide' : status !== 'complete' ? status : '';
+      if (tag) box.appendChild(makeEl('div', 'sess-status ' + tag, tag));
       if (turn.question) box.appendChild(makeEl('div', 'sess-q', turn.question));
       if (turn.image) {
         const img = makeEl('img', 'sess-shot');
-        img.alt = 'Screenshot from this question';
+        img.alt = turn.mode === 'slide' ? 'Screenshot of a slide' : 'Screenshot from this question';
         cue.sessionImage(id, turn.id).then((url) => { if (url) img.src = url; else img.remove(); });
         box.appendChild(img);
       }
-      box.appendChild(makeEl('div', 'sess-a', turn.answer));
+      if (turn.answer) box.appendChild(makeEl('div', 'sess-a', turn.answer));
+      if (turn.error) box.appendChild(makeEl('div', 'sess-err', turn.error));
       sessionsBody.appendChild(box);
     }
   }
@@ -1916,6 +1921,8 @@
     if (slidesEnabled) slidesEnabled.checked = !!slidesCfg.enabled;
     const slidesInterval = $('#slides-interval');
     if (slidesInterval) slidesInterval.value = slidesCfg.intervalMs || 3000;
+    const slidesSave = $('#slides-save-sessions');
+    if (slidesSave) slidesSave.checked = !!slidesCfg.saveToSessions;
     // Style tab
     $('#ai-rules').value = settings.aiRules || '';
     updateAiRulesCounter();
@@ -2197,6 +2204,8 @@
       const v = Number.parseInt(slidesIntervalEl.value, 10) || 3000;
       settings.slides.intervalMs = Math.max(1500, Math.min(15000, v));
     }
+    const slidesSaveEl = $('#slides-save-sessions');
+    if (slidesSaveEl) settings.slides.saveToSessions = !!slidesSaveEl.checked;
     // Style tab
     settings.aiRules = $('#ai-rules').value.trim();
     // Appearance tab
