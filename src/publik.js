@@ -5,7 +5,7 @@
 // At app start, before any screen of your own: `const gate = await ensureSignedIn(ui)`. It
 //   1. loads or provisions this computer's publik key (POST /api/v1/installs);
 //   2. shows Sign in with publik until GET /api/v1/wallet says "claimed" (no other way past it);
-//   3. when USES_AI: asks once how the app pays for AI and stores the answer (setChoice() changes it);
+//   3. when USES_AI: uses the publik account for AI, with no pay screen (setChoice() changes it);
 //   4. starts usage counting: app_opened now, active_session every 30 minutes (POST /api/v1/telemetry).
 const { randomUUID } = require("node:crypto");
 const { spawn } = require("node:child_process");
@@ -19,7 +19,7 @@ const MODULE_DIR = __dirname;
 const APP_SLUG = "cue";
 /** The version of the nearest package.json: the one the release tooling bumps. */
 const APP_VERSION = packageVersion();
-/** false: the app calls no model. It still signs in and counts users; it skips the plan screen. */
+/** false: the app calls no model. It still signs in and counts users; it stores no choice. */
 const USES_AI = true;
 const ORIGIN = process.env.PUBLIK_ORIGIN || "https://publikhq.com"; // PUBLIK_ORIGIN: tests only
 const DEFAULT_BASE_URL = `${ORIGIN}/api/v1`;
@@ -109,7 +109,7 @@ async function provision() {
     const body = await res.json().catch(() => ({}));
     const key = body.key ?? (res.status === 200 ? prior?.key ?? null : null);
     if ((res.status === 201 || res.status === 200) && key) {
-      const c = { key, base_url: body.base_url ?? DEFAULT_BASE_URL, install_id: body.install_id ?? installId, claim_url: body.claim_url ?? null, choice: prior?.choice ?? null };
+      const c = { key, base_url: body.base_url ?? DEFAULT_BASE_URL, install_id: body.install_id ?? installId, claim_url: body.claim_url ?? null, embed_url: body.embed_url ?? null, choice: prior?.choice ?? null };
       writeCredential(c); // the key reaches disk before anything else sees it
       return c;
     }
@@ -128,17 +128,48 @@ async function readWallet(key) {
 }
 
 const dollars = (micros) => `$${(micros / 1_000_000).toFixed(2)}`;
+/** The embedded sign-in page of this install: `embed_url`, or the claim URL moved to /embed/claim/. Only a publikhq.com (ORIGIN) page. */
+function embedUrlOf(embedUrl, claimUrl) {
+  for (const candidate of [embedUrl, typeof claimUrl === "string" ? claimUrl.replace("/claim/", "/embed/claim/") : null]) {
+    try {
+      const u = new URL(String(candidate));
+      if (u.origin === new URL(ORIGIN).origin && u.pathname.startsWith("/embed/claim/")) return u.toString();
+    } catch { /* not a URL */ }
+  }
+  return null;
+}
+
 /** The words of the gate. The same in every publik module. */
 function gateScreen(id, w, note = null, message) {
   if (id === "unreachable") return { id, title: "Sign in with publik", body: message ?? "publik is not reachable. Check your connection.", note, buttons: [{ action: "retry", label: "Retry" }] };
   if (id === "sign_in") return { id, title: "Sign in with publik", note, buttons: [{ action: "sign_in", label: "Sign in with publik" }],
-    body: "This app uses your publik account. Click Sign in with publik, then sign in in your browser. This window continues when you are signed in." };
+    body: "This app uses your publik account. Click Sign in with publik and sign in here. No browser opens." };
   const who = w?.account?.handle ? `You are signed in as @${w.account.handle}.` : "You are signed in to publik.";
   if (!w || (w.plan.kind === "none" && w.balance_micros === 0)) return { id, title: "Choose how to pay for AI", note,
     body: `${who} This app uses AI. Get a publik plan, or use your own key.`, buttons: [{ action: "get_plan", label: "Get a plan" }, { action: "own_key", label: "Use my own key" }] };
   const what = w.plan.kind === "plan" ? `Your plan: ${w.plan.label ?? "publik"}.` : `Your balance: ${dollars(w.balance_micros)}.`;
   return { id, title: "Connect your plan", note, body: `${who} ${what} Connect it to use AI in this app, or use your own key.`,
     buttons: [{ action: "connect", label: "Connect your plan" }, { action: "own_key", label: "Use my own key" }] };
+}
+
+/**
+ * The publik page to show INSIDE the app for a link the app is about to open, or null (then the link goes
+ * to the browser). A sign-in link becomes the embedded sign-in; a plan or credit link becomes the embedded
+ * plans page (`plan_embed_url` of GET /wallet, read now: its ticket lasts 30 minutes).
+ */
+async function insideUrlFor(key, target) {
+  let path;
+  try { const u = new URL(String(target)); if (u.origin !== new URL(ORIGIN).origin) return null; path = u.pathname; } catch { return null; }
+  const money = path === "/wallet" || path === "/wallet/add" || path === "/pricing";
+  if (!money && !path.startsWith("/claim/")) return null;
+  if (!key) return null;
+  try {
+    const { wallet: w } = await readWallet(key);
+    if (!w) return null;
+    if (w.claim_state !== "claimed") return embedUrlOf(w.embed_url, w.claim_url);
+    const u = new URL(String(w.plan_embed_url));
+    return u.origin === new URL(ORIGIN).origin && u.pathname.startsWith("/embed/plan/") ? u.toString() : null;
+  } catch { return null; }
 }
 
 /** Show a screen; with `until`, also poll GET /wallet every 3 s for at most 10 minutes. "done": the poll saw it; "timeout": it did not. */
@@ -166,7 +197,7 @@ async function ensureSignedIn(ui = terminalUI()) {
     process.exit(0);
     await new Promise(() => {});
   }
-  let signNote = null, signPoll = true, planNote = null, planPoll = false;
+  let signNote = null, signPoll = true;
   for (;;) {
     let c, r;
     try {
@@ -182,21 +213,24 @@ async function ensureSignedIn(ui = terminalUI()) {
     if (!w) { await ask(ui, gateScreen("unreachable", null, null, r.message ?? undefined)); continue; }
     if (w.claim_state !== "claimed") {
       const a = await ask(ui, gateScreen("sign_in", w, signNote), c.key, signPoll ? (x) => x.claim_state === "claimed" : undefined);
-      if (a === "sign_in") { ui.openUrl(w.claim_url ?? c.claim_url ?? `${ORIGIN}/wallet`); signNote = "Waiting for you to sign in in your browser."; signPoll = true; }
+      if (a === "sign_in") {
+        // The embedded sign-in (publikhq.com/embed/claim/<CODE>): the whole flow runs in a web view inside the app.
+        // It ends at /embed/done, not when GET /wallet first says "claimed": the plans can still be on screen.
+        const embed = embedUrlOf(w.embed_url ?? c.embed_url, w.claim_url ?? c.claim_url);
+        if (typeof ui.signIn === "function" && embed) {
+          const r = await ui.signIn(embed);
+          signNote = r === "done" ? null : "Sign-in was closed. Click Sign in with publik to try again.";
+          signPoll = false;
+        } else {
+          // A UI with no window of its own (a terminal) keeps the link in the browser.
+          ui.openUrl(w.claim_url ?? c.claim_url ?? `${ORIGIN}/wallet`); signNote = "Waiting for you to sign in in your browser."; signPoll = true;
+        }
+      }
       if (a === "timeout") { signNote = "No sign-in after 10 minutes. Click Sign in with publik to try again."; signPoll = false; }
       continue;
     }
     let choice = USES_AI ? readCredential()?.choice ?? null : null;
-    if (USES_AI && !choice) {
-      if (w.plan.kind !== "none" || w.balance_micros > 0) { planNote = null; planPoll = false; } // the plan is there: Connect your plan
-      const a = await ask(ui, gateScreen("choose", w, planNote), c.key, planPoll ? (x) => x.plan.kind !== "none" || x.balance_micros > 0 : undefined);
-      planNote = null; planPoll = false;
-      if (a === "get_plan") { ui.openUrl(w.top_up_url); planNote = "Waiting for your plan. Finish in your browser."; planPoll = true; }
-      if (a === "timeout") planNote = "No plan after 10 minutes. Click Get a plan to try again.";
-      if (a !== "connect" && a !== "own_key") continue; // "done": the plan is there; the next screen is Connect your plan
-      choice = a === "connect" ? "publik" : "own_key";
-      setChoice(choice);
-    }
+    if (USES_AI && !choice) { choice = "publik"; setChoice(choice); } // no pay screen at start: publik is the choice; the app offers a plan when publik answers 402
     startTelemetry();
     return { key: c.key, wallet: w, choice };
   }
@@ -305,5 +339,5 @@ async function search(p, q, count = 10) {
 module.exports = {
   APP_SLUG, APP_VERSION, USES_AI, DEFAULT_BASE_URL, MODELS, hasAppToken, credentialPath, readCredential, setChoice,
   resolveProvider, provision, readWallet, gateScreen, ensureSignedIn, selfTest, terminalUI, startTelemetry,
-  clientConfig, topUpUrlFrom402, search,
+  clientConfig, topUpUrlFrom402, search, embedUrlOf, insideUrlFor,
 };

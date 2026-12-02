@@ -17,6 +17,10 @@ const { join } = require("node:path");
 const PRELOAD = join(__dirname, "publik-gate-preload.cjs");
 const CHANNEL = "publik-gate:press";
 
+function isPublikPage(url) {
+  try { return new URL(url).origin === "https://publikhq.com"; } catch { return false; }
+}
+
 function esc(s) {
   return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 }
@@ -58,6 +62,40 @@ ${screen.note ? `<p class="note">${esc(screen.note)}</p>` : ""}
     b.addEventListener("click", () => { if (window.publikGate) window.publikGate.press(b.dataset.action); });
   }
 </script></body></html>`;
+}
+
+/**
+ * The embedded sign-in view: publikhq.com/embed/claim/<CODE> in a window of the app's own, a sheet on
+ * `parent`. Nothing leaves it: every new-window request is refused, and its session is in memory only
+ * (a partition with no "persist:" prefix). `result` resolves "done" when the page reaches /embed/done
+ * (the flow is over: signed in, and the plans were answered or not needed), else "closed".
+ * `show: false` keeps the view off screen (the proof script uses it). `modal: false` keeps the view above
+ * `parent` without making it a sheet (the main window is an overlay).
+ */
+function openSignInView(embedUrl, { parent = null, modal = true, show = true } = {}) {
+  let outcome = "closed";
+  const view = new BrowserWindow({
+    ...(parent ? { parent, modal } : {}), width: 480, height: 720, minWidth: 380, minHeight: 520,
+    show: false, title: "Sign in with publik", autoHideMenuBar: true, minimizable: false, maximizable: false, fullscreenable: false,
+    webPreferences: { partition: "publik-embed", contextIsolation: true, nodeIntegration: false, sandbox: true },
+  });
+  view.setMenuBarVisibility(false);
+  view.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+  // Only web pages load here: a link with another scheme cannot start another app.
+  view.webContents.on("will-navigate", (e, url) => { if (!/^https:\/\//i.test(String(url))) e.preventDefault(); });
+  const seen = (url) => {
+    if (isPublikPage(url) && new URL(url).pathname.startsWith("/embed/done")) {
+      outcome = "done";
+      // A moment for the "You are signed in" words, then the sheet goes.
+      setTimeout(() => { if (!view.isDestroyed()) view.close(); }, 900);
+    }
+  };
+  view.webContents.on("did-navigate", (_e, url) => seen(url));
+  view.webContents.on("did-navigate-in-page", (_e, url) => seen(url));
+  if (show) view.once("ready-to-show", () => { if (!view.isDestroyed()) view.show(); });
+  const result = new Promise((resolve) => view.on("closed", () => resolve(outcome)));
+  view.loadURL(String(embedUrl)).catch(() => { if (!view.isDestroyed()) view.close(); });
+  return { view, result };
 }
 
 /**
@@ -109,6 +147,14 @@ function electronGateUI({ appName = app.getName(), width = 480, height = 380 } =
     openUrl(url) {
       return shell.openExternal(String(url));
     },
+    /**
+     * Sign in with publik INSIDE the app: the embedded page in a sheet on the gate window.
+     * Resolves "done" when the page reaches /embed/done, "closed" when the person closes it.
+     */
+    signIn(embedUrl) {
+      if (!win) create();
+      return openSignInView(embedUrl, { parent: win }).result;
+    },
     close() {
       done = true;
       pending = null;
@@ -119,4 +165,4 @@ function electronGateUI({ appName = app.getName(), width = 480, height = 380 } =
   };
 }
 
-module.exports = { electronGateUI };
+module.exports = { electronGateUI, openSignInView };

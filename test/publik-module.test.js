@@ -42,6 +42,7 @@ const m = require(process.env.PUBLIK_MODULE);
     },
     openUrl(url) { console.log('OPEN ' + url); }
   };
+  if (process.env.EMBED) ui.signIn = (url) => { console.log('EMBED ' + url); return Promise.resolve(process.env.EMBED); };
   const gate = await m.ensureSignedIn(ui);
   console.log('GATE ' + JSON.stringify({ choice: gate.choice, handle: gate.wallet.account && gate.wallet.account.handle }));
   console.log('PROVIDER ' + m.resolveProvider(null).kind);
@@ -116,20 +117,16 @@ function credentialFile() {
 }
 const credential = () => JSON.parse(fs.readFileSync(credentialFile(), 'utf8'));
 
-test('the gate: sign in, get a plan, connect it; telemetry starts after the sign-in with the install key', async () => {
+test('the gate: sign in, then straight in with publik (no pay screen); telemetry starts after the sign-in with the install key', async () => {
   fresh();
-  wallets = [anonymous, anonymous, claimedEmpty, claimedEmpty, claimedPlan];
+  wallets = [anonymous, anonymous, claimedEmpty];
   const { out, err } = await run({ STAY_MS: '1600' });
   const seen = screens(out);
   assert.deepEqual(seen.map((s) => [s.title, s.note]), [
     ['Sign in with publik', null],
-    ['Sign in with publik', 'Waiting for you to sign in in your browser.'],
-    ['Choose how to pay for AI', null],
-    ['Connect your plan', null]
+    ['Sign in with publik', 'Waiting for you to sign in in your browser.']
   ]);
-  assert.equal(seen[2].body, 'You are signed in as @mann. This app uses AI. Get a publik plan, or use your own key.');
-  assert.equal(seen[3].body, 'You are signed in as @mann. Your plan: Plus. Connect it to use AI in this app, or use your own key.');
-  assert.deepEqual(out.filter((l) => l.startsWith('OPEN ')), [`OPEN ${origin}/claim/abc`, `OPEN ${origin}/wallet?top_up=1`]);
+  assert.deepEqual(out.filter((l) => l.startsWith('OPEN ')), [`OPEN ${origin}/claim/abc`]);
   assert.ok(out.includes('GATE {"choice":"publik","handle":"mann"}'), out.join('\n'));
   assert.ok(out.includes('PROVIDER publik'));
   assert.equal(credential().key, KEY);
@@ -156,16 +153,109 @@ test('the gate: sign in, get a plan, connect it; telemetry starts after the sign
   assert.equal(installs.app_token, 'pat_gatetest');
 });
 
-test('"Use my own key" is stored; the next start skips the plan screen', async () => {
+test('the embedded sign-in: the gate shows the publik page inside the app and never opens the browser', async () => {
+  fresh();
+  wallets = [anonymous, claimedEmpty];
+  const { out } = await run({ EMBED: 'done', STAY_MS: '600' });
+  assert.deepEqual(out.filter((l) => l.startsWith('EMBED ')), [`EMBED ${origin}/embed/claim/abc`]);
+  assert.deepEqual(out.filter((l) => l.startsWith('OPEN ')), [], 'no browser');
+  const seen = screens(out);
+  assert.equal(seen.length, 1, 'one sign-in screen, then the app');
+  assert.match(seen[0].body, /sign in here\. No browser opens\./);
+  assert.ok(out.includes('GATE {"choice":"publik","handle":"mann"}'), out.join('\n'));
+});
+
+test('the embedded sign-in closed by the person: the sign-in screen comes back with a note, and there is still no browser', async () => {
+  fresh();
+  wallets = [anonymous];
+  const { out } = await run({ EMBED: 'closed', SCREEN_LIMIT: '1', PRESS: JSON.stringify({}) });
+  const seen = screens(out);
+  assert.equal(seen[1].note, 'Sign-in was closed. Click Sign in with publik to try again.');
+  assert.deepEqual(out.filter((l) => l.startsWith('OPEN ')), []);
+});
+
+test('the gate window draws the embedded page in a sheet of its own: memory-only session, no new windows, done at /embed/done', () => {
+  const gate = fs.readFileSync(path.join(__dirname, '..', 'src', 'publik-gate.js'), 'utf8');
+  const signIn = gate.slice(gate.indexOf('function openSignInView('), gate.indexOf('function electronGateUI('));
+  assert.match(signIn, /parent, modal \} : \{\}/);
+  assert.match(gate, /openSignInView\(embedUrl, \{ parent: win \}\)\.result/);
+  assert.match(signIn, /partition: "publik-embed"/);
+  assert.doesNotMatch(signIn, /persist:/);
+  assert.match(signIn, /setWindowOpenHandler\(\(\) => \(\{ action: "deny" \}\)\)/);
+  assert.match(signIn, /startsWith\("\/embed\/done"\)/);
+  assert.doesNotMatch(signIn, /openExternal/);
+  assert.equal(require('../src/publik.js').embedUrlOf(null, 'https://publikhq.com/claim/AB12-CD34'), 'https://publikhq.com/embed/claim/AB12-CD34');
+  assert.equal(require('../src/publik.js').embedUrlOf('https://evil.example/embed/claim/AB12-CD34', null), null);
+});
+
+test('a plan link and a sign-in link open inside cue: the embedded page of GET /wallet, never another site', async () => {
+  const { insideUrlFor } = require('../src/publik.js');
+  const real = globalThis.fetch;
+  let body = {};
+  let calls = 0;
+  globalThis.fetch = async () => { calls++; return new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } }); };
+  try {
+    const plan = 'https://publikhq.com/embed/plan/0b0f0c6e-58a1-4d0c-9a51-3f6f2f7d9e10.1900000000.' + '0'.repeat(40);
+    body = { claim_state: 'claimed', plan: { kind: 'none' }, balance_micros: 0, plan_embed_url: plan };
+    for (const link of ['https://publikhq.com/wallet/add', 'https://publikhq.com/pricing#plans', 'https://publikhq.com/wallet']) assert.equal(await insideUrlFor('k', link), plan, link);
+    body = { claim_state: 'anonymous', plan: { kind: 'none' }, balance_micros: 0, claim_url: 'https://publikhq.com/claim/AB12-CD34', embed_url: 'https://publikhq.com/embed/claim/AB12-CD34' };
+    assert.equal(await insideUrlFor('k', 'https://publikhq.com/claim/AB12-CD34'), 'https://publikhq.com/embed/claim/AB12-CD34');
+    // A plan page on another site is refused; an old server with no plan page gives null (the browser link stays).
+    body = { claim_state: 'claimed', plan: { kind: 'none' }, balance_micros: 0, plan_embed_url: 'https://evil.example/embed/plan/x' };
+    assert.equal(await insideUrlFor('k', 'https://publikhq.com/wallet/add'), null);
+    body = { claim_state: 'claimed', plan: { kind: 'none' }, balance_micros: 0 };
+    assert.equal(await insideUrlFor('k', 'https://publikhq.com/wallet/add'), null);
+    // Links with no embedded page, links off publik and a missing key never ask the wallet.
+    calls = 0;
+    assert.equal(await insideUrlFor('k', 'https://publikhq.com/dashboard'), null);
+    assert.equal(await insideUrlFor('k', 'https://evil.example/wallet/add'), null);
+    assert.equal(await insideUrlFor('', 'https://publikhq.com/wallet/add'), null);
+    assert.equal(calls, 0);
+  } finally { globalThis.fetch = real; }
+  const main = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
+  const open = main.slice(main.indexOf("ipcMain.on('publik:open'"), main.indexOf("ipcMain.handle('capture:toggle'"));
+  assert.match(open, /insideUrlFor\(s\.apiKeys\.publik, target\)/);
+  assert.match(open, /openSignInView\(inside, \{ parent: win && !win\.isDestroyed\(\) \? win : null, modal: false \}\)/);
+});
+
+test('a signed-in person with no plan and no balance sees no screen: the choice publik is stored', async () => {
   fresh();
   wallets = [claimedEmpty];
-  const first = await run({ PRESS: JSON.stringify({ 'Choose how to pay for AI': 'Use my own key' }) });
-  assert.deepEqual(screens(first.out).map((s) => s.title), ['Choose how to pay for AI']);
-  assert.ok(first.out.includes('PROVIDER needs_own_key'));
-  assert.equal(credential().choice, 'own_key');
+  const { out } = await run();
+  assert.equal(screens(out).length, 0, 'no pay screen');
+  assert.ok(!out.some((l) => l.startsWith('OPEN ')), 'no browser page opens');
+  assert.ok(out.includes('GATE {"choice":"publik","handle":"mann"}'), out.join('\n'));
+  assert.ok(out.includes('PROVIDER publik'));
+  assert.equal(credential().choice, 'publik');
+});
+
+test('a stored own_key choice is kept: no screen, the gate answers own_key', async () => {
+  fresh();
+  wallets = [claimedEmpty];
+  await run();
+  const c = credential();
+  fs.writeFileSync(credentialFile(), JSON.stringify({ ...c, choice: 'own_key' }, null, 2));
   const second = await run();
-  assert.equal(screens(second.out).length, 0, 'no screen at the second start');
-  assert.ok(second.out.some((l) => l.startsWith('GATE ') && l.includes('own_key')));
+  assert.equal(screens(second.out).length, 0, 'no screen');
+  assert.ok(second.out.includes('GATE {"choice":"own_key","handle":"mann"}'), second.out.join('\n'));
+  assert.ok(second.out.includes('PROVIDER needs_own_key'));
+  assert.equal(credential().choice, 'own_key', 'the stored choice stays own_key');
+  assert.equal(credential().key, KEY, 'the stored key stays');
+});
+
+test('the words of the plan screen stay in the module (for a setting or a 402), not on the start-up path', () => {
+  const m = require(MODULE);
+  const w = { ...claimedEmpty, top_up_url: 'https://publikhq.com/wallet?top_up=1' };
+  const choose = m.gateScreen('choose', w);
+  assert.equal(choose.title, 'Choose how to pay for AI');
+  assert.equal(choose.body, 'You are signed in as @mann. This app uses AI. Get a publik plan, or use your own key.');
+  assert.deepEqual(choose.buttons.map((b) => b.action), ['get_plan', 'own_key']);
+  const connect = m.gateScreen('choose', { ...claimedPlan });
+  assert.equal(connect.title, 'Connect your plan');
+  assert.equal(connect.body, 'You are signed in as @mann. Your plan: Plus. Connect it to use AI in this app, or use your own key.');
+  const src = fs.readFileSync(MODULE, 'utf8');
+  const gate = src.slice(src.indexOf('async function ensureSignedIn('), src.indexOf('async function selfTest('));
+  assert.doesNotMatch(gate, /gateScreen\("choose"/, 'ensureSignedIn never shows the plan screen');
 });
 
 test('no other way past the sign-in screen while anonymous, and no telemetry before the sign-in', async () => {
@@ -189,7 +279,7 @@ test('publik not reachable shows Retry and nothing else', async () => {
 test('a revoked key (401) provisions a new one at the next start', async () => {
   fresh();
   wallets = [claimedPlan];
-  const first = await run({ PRESS: JSON.stringify({ 'Connect your plan': 'Connect your plan' }) });
+  const first = await run();
   assert.ok(first.out.includes('PROVIDER publik'));
   walletStatus = 401; requests = [];
   await run({ PRESS: JSON.stringify({ 'Sign in with publik': 'exit' }) }, 15000);
@@ -214,7 +304,7 @@ test('PUBLIK_SELF_TEST prints the ok line only after a real GET /wallet, and nam
 test('DO_NOT_TRACK=1: no telemetry, the gate still runs', async () => {
   fresh();
   wallets = [claimedPlan];
-  const { out, err } = await run({ DO_NOT_TRACK: '1', PRESS: JSON.stringify({ 'Connect your plan': 'Connect your plan' }) });
+  const { out, err } = await run({ DO_NOT_TRACK: '1' });
   assert.ok(out.includes('PROVIDER publik'));
   assert.ok(!requests.some((r) => r.url === '/api/v1/telemetry'));
   assert.ok(err.includes('publik-telemetry: app_opened -> off (opt-out)'), err);

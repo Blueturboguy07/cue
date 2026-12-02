@@ -1,0 +1,33 @@
+# Embedded sign-in proof: the public cue release on a macOS runner signs in with publik inside cue's own
+# sheet, against production. The work is in .github/scripts/embedded-signin-proof.cjs (its header lists it).
+# The code from email reaches the runner encrypted (branch proof-channel, file otp.enc, key in a secret).
+name: Embedded sign-in proof
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release to prove, e.g. v0.2.19
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  macos:
+    name: macOS arm64 — ${{ inputs.tag }}
+    runs-on: macos-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - name: Proof
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+          ARCH: arm64
+          PROOF_EMAIL: ${{ secrets.PROOF_EMAIL }}
+          PROOF_KEY: ${{ secrets.PROOF_KEY }}
+        run: node .github/scripts/embedded-signin-proof.cjs
