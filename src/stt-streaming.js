@@ -5,9 +5,41 @@
 // This module manages a persistent WebSocket connection for real-time transcription
 // with sub-200ms latency, interim results, and automatic reconnection.
 
-const { looksLikeHallucination, transcribeGemini, buildVocabPrompt, publikOwnsAutoAudio } = require('./stt');
+const { looksLikeHallucination, transcribeGemini, buildVocabPrompt, extractVocabTerms, publikOwnsAutoAudio } = require('./stt');
 const { pcmToWav } = require('./wav');
 const { GEMINI_TRANSCRIBE_LIVE_MODEL } = require('./llm');
+
+// ~5 s of 100 ms chunks held while a Deepgram socket is (re)connecting, so the
+// first words after pressing Listen are not lost to the WebSocket handshake.
+const DEEPGRAM_MAX_PENDING_CHUNKS = 50;
+
+// Words Deepgram scores below this reach the model as [word?], so it knows
+// which parts of an accented or noisy sentence to work out from context.
+const LOW_CONFIDENCE = 0.6;
+
+function markLowConfidence(words, fallbackText) {
+  if (!Array.isArray(words) || !words.length) return fallbackText;
+  let flagged = false;
+  const out = words.map((w) => {
+    const token = w.punctuated_word || w.word || '';
+    if (typeof w.confidence === 'number' && w.confidence < LOW_CONFIDENCE && token) {
+      const [, core, punct] = /^(.*?)([.,!?;:\u2026]*)$/.exec(token);
+      if (!core) return token;
+      flagged = true;
+      return `[${core}?]${punct}`;
+    }
+    return token;
+  }).join(' ');
+  return flagged ? out : fallbackText;
+}
+
+// A rejected key or unknown model never succeeds on reconnect; anything else
+// (DNS blip, socket reset, a per-request server error) is retried or ignored.
+// main.js falls back to batch only on a fatal error (`fatal !== false`).
+function isFatalSocketError(message, code) {
+  const text = `${message || ''} ${code || ''}`;
+  return /\b(401|403)\b|unauthori[sz]ed|forbidden|invalid[_ ]api[_ ]key|incorrect api key|model_not_found|invalid_model|insufficient_quota/i.test(text);
+}
 
 // ============================================================================
 // OpenAI Realtime Transcription Session (WebSocket)
@@ -100,7 +132,8 @@ class OpenAIRealtimeSTT {
         // "WebSocket was closed before the connection was established" — that
         // is our own disconnect(), not a provider failure.
         if (this.ws !== ws || this._closedByUs) return;
-        this.onError({ provider: 'openai-realtime', message: err.message, status: null });
+        // A non-fatal 'error' is followed by 'close', which reconnects.
+        this.onError({ provider: 'openai-realtime', message: err.message, status: null, fatal: isFatalSocketError(err.message) });
       });
 
     } catch (e) {
@@ -137,13 +170,14 @@ class OpenAIRealtimeSTT {
       case 'input_audio_buffer.committed':
         break;
 
-      case 'error':
-        this.onError({
-          provider: 'openai-realtime',
-          message: event.error?.message || 'Unknown realtime error',
-          status: event.error?.code
-        });
+      case 'error': {
+        // Most server 'error' events are per-request (an empty buffer commit)
+        // and the session keeps working; only an auth / model error is fatal.
+        const message = event.error?.message || 'Unknown realtime error';
+        const code = event.error?.code;
+        this.onError({ provider: 'openai-realtime', message, status: code, fatal: isFatalSocketError(message, code) });
         break;
+      }
     }
   }
 
@@ -250,6 +284,11 @@ class DeepgramStreamingSTT {
     this._reconnectTimer = null;
     this._keepAliveInterval = null;
     this._committed = ''; // is_final segments not yet closed out by speech_final
+    this._committedMarked = ''; // the same, low-confidence words flagged for the model
+    // Nova-3 keyterm prompting: names and jargon from the resume / job
+    // description, the words an accent trips up most.
+    this.keyterms = options.keyterms || [];
+    this._pendingAudio = []; // audio heard while the socket (re)connects
     this._closedByUs = false; // disconnect() was called: ignore the socket's dying breaths, never reconnect
   }
 
@@ -272,6 +311,7 @@ class DeepgramStreamingSTT {
         endpointing: '300',
         punctuate: 'true'
       });
+      for (const term of this.keyterms) params.append('keyterm', term);
 
       const url = `wss://api.deepgram.com/v1/listen?${params.toString()}`;
 
@@ -285,6 +325,7 @@ class DeepgramStreamingSTT {
         this.connected = true;
         this._reconnectAttempts = 0;
         this.onStatusChange('connected');
+        while (this._pendingAudio.length) ws.send(this._pendingAudio.shift());
         // Keep-alive every 3 seconds to prevent timeout
         this._clearKeepAlive();
         this._keepAliveInterval = setInterval(() => {
@@ -315,7 +356,8 @@ class DeepgramStreamingSTT {
         // "WebSocket was closed before the connection was established" — that
         // is our own disconnect(), not a provider failure.
         if (this.ws !== ws || this._closedByUs) return;
-        this.onError({ provider: 'deepgram', message: err.message, status: null });
+        // A non-fatal 'error' is followed by 'close', which reconnects.
+        this.onError({ provider: 'deepgram', message: err.message, status: null, fatal: isFatalSocketError(err.message) });
       });
 
     } catch (e) {
@@ -328,20 +370,25 @@ class DeepgramStreamingSTT {
       const alt = msg.channel?.alternatives?.[0];
       if (!alt) return;
       const text = (alt.transcript || '').trim();
+      const marked = markLowConfidence(alt.words, text);
+      const join = (a, b) => ((a || '') + ' ' + b).trim();
 
       // Deepgram splits one spoken sentence into several is_final segments and only sets
       // speech_final on the last one. Accumulate the is_final pieces and emit a single turn
       // at speech_final so a sentence is not fragmented across transcript rows.
       if (msg.speech_final) {
-        const full = ((this._committed || '') + ' ' + text).trim();
+        const full = join(this._committed, text);
+        const fullMarked = join(this._committedMarked, marked);
         this._committed = '';
-        if (full && !looksLikeHallucination(full)) this.onTranscript(full);
+        this._committedMarked = '';
+        if (full && !looksLikeHallucination(full)) this.onTranscript(full, { marked: fullMarked !== full ? fullMarked : undefined });
         this.onInterim('');
         return;
       }
       if (!text) return;
       if (msg.is_final) {
-        this._committed = ((this._committed || '') + ' ' + text).trim();
+        this._committed = join(this._committed, text);
+        this._committedMarked = join(this._committedMarked, marked);
         this.onInterim(this._committed);
       } else {
         this.onInterim(((this._committed || '') + ' ' + text).trim());
@@ -351,20 +398,26 @@ class DeepgramStreamingSTT {
       // segments we accumulated so the turn is not silently dropped.
       this._flushCommitted();
     } else if (msg.type === 'Error') {
-      this.onError({ provider: 'deepgram', message: msg.description || msg.message, status: msg.variant });
+      const message = msg.description || msg.message;
+      this.onError({ provider: 'deepgram', message, status: msg.variant, fatal: isFatalSocketError(message, msg.variant) });
     }
   }
 
   _flushCommitted() {
     const full = (this._committed || '').trim();
+    const fullMarked = (this._committedMarked || '').trim();
     this._committed = '';
-    if (full && !looksLikeHallucination(full)) this.onTranscript(full);
+    this._committedMarked = '';
+    if (full && !looksLikeHallucination(full)) this.onTranscript(full, { marked: fullMarked && fullMarked !== full ? fullMarked : undefined });
     this.onInterim('');
   }
 
   sendAudio(pcmBuffer) {
     if (this.ws && this.ws.readyState === 1) {
       this.ws.send(Buffer.from(pcmBuffer));
+    } else if (!this._closedByUs) {
+      this._pendingAudio.push(Buffer.from(pcmBuffer));
+      if (this._pendingAudio.length > DEEPGRAM_MAX_PENDING_CHUNKS) this._pendingAudio.shift();
     }
   }
 
@@ -385,6 +438,7 @@ class DeepgramStreamingSTT {
   disconnect() {
     this._closedByUs = true;
     if (this._reconnectTimer) { clearTimeout(this._reconnectTimer); this._reconnectTimer = null; }
+    this._pendingAudio = [];
     this._flushCommitted();
     this._clearKeepAlive();
     if (this.ws) {
@@ -627,7 +681,8 @@ function createStreamingSTT(settings, channel, callbacks) {
   if ((selectedProvider === 'auto' || selectedProvider === 'deepgram') && keys.deepgram) {
     const stt = new DeepgramStreamingSTT(keys.deepgram, {
       model: 'nova-3',
-      onTranscript: (text) => onTranscript(channel, text),
+      keyterms: extractVocabTerms(settings, 50),
+      onTranscript: (text, meta) => onTranscript(channel, text, meta),
       onInterim: (text) => onInterim(channel, text),
       onError,
       onStatusChange: (status) => onStatusChange(channel, status)
@@ -676,6 +731,8 @@ function createStreamingSTT(settings, channel, callbacks) {
 }
 
 module.exports = {
+  isFatalSocketError,
+  markLowConfidence,
   OpenAIRealtimeSTT,
   DeepgramStreamingSTT,
   GeminiLiveSTT,

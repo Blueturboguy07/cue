@@ -531,7 +531,32 @@ function doneWatcher() {
   return { seen, fetch: watchedFetch };
 }
 
-async function streamOpenAI({ apiKey, baseURL, model, system, turns, imageDataUrl, maxTokens, onToken, onActivity, onResponse, lengthCut, signal, watchDone }) {
+// Text-only models on OpenAI-compatible APIs (e.g. Groq's gpt-oss / llama-3.x)
+// reject the multi-part image message with a 400 such as
+// "messages[1].content must be a string". Assist / Ask / Solve always attach a
+// screenshot, so on those models every one of them failed outright; the
+// question is asked again without the screenshot, and the answer says so.
+const IMAGE_UNSUPPORTED_RE = /content must be a string|does not support image|image input is not supported|not a multimodal model|vision is not supported/i;
+const NO_VISION_NOTICE = "_This model can't see images, so your screen wasn't included. To read your screen, choose a vision-capable model in Settings._\n\n";
+
+function isImageUnsupportedError(error) {
+  const status = error && (error.status || error.statusCode || (error.response && error.response.status));
+  const rawMessage = (error && (error.message || String(error))) || '';
+  return (!status || status === 400 || status === 422) && IMAGE_UNSUPPORTED_RE.test(rawMessage);
+}
+
+async function streamOpenAI(args) {
+  try {
+    return await streamOpenAIOnce(args);
+  } catch (error) {
+    if (!args.imageDataUrl || !isImageUnsupportedError(error) || (args.signal && args.signal.aborted)) throw error;
+    args.onToken(NO_VISION_NOTICE);
+    const rest = await streamOpenAIOnce({ ...args, imageDataUrl: null });
+    return NO_VISION_NOTICE + rest;
+  }
+}
+
+async function streamOpenAIOnce({ apiKey, baseURL, model, system, turns, imageDataUrl, maxTokens, onToken, onActivity, onResponse, lengthCut, signal, watchDone }) {
   const OpenAI = require('openai');
   const watcher = watchDone ? doneWatcher() : null;
   const client = new OpenAI({ apiKey, ...(baseURL ? { baseURL } : {}), ...(watcher ? { fetch: watcher.fetch } : {}) });
@@ -967,6 +992,7 @@ function publikRefusalRetryModel(error, model, settings, hasImage) {
 }
 
 module.exports = {
+  isImageUnsupportedError,
   createLLM,
   formatProviderErrorMessage,
   isAuthError,

@@ -5,7 +5,10 @@
 class CueAudioProcessor extends AudioWorkletProcessor {
   constructor() {
     super();
-    this._bufferSize = 4096; // accumulate before sending (matches old ScriptProcessor)
+    // 1600 samples = 100ms at 16kHz. The old 4096 (256ms) added a quarter second
+    // of latency before streaming STT even saw the audio; 100ms is what Deepgram
+    // and OpenAI Realtime recommend and is still cheap over IPC.
+    this._bufferSize = 1600;
     this._buffer = new Float32Array(this._bufferSize);
     this._writeIndex = 0;
   }

@@ -240,7 +240,8 @@
 
   // ---- actions -----------------------------------------------------------
   function runMode(mode, text) {
-    if (busy) return;
+    // No busy gate: main cancels an answer still streaming and starts this
+    // one, so a new question never waits behind (or is dropped by) the last.
     setBusy(true);
     cue.ask({ mode, text: text || '' });
   }

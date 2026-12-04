@@ -124,6 +124,7 @@ let appLaunched = false;
 const state = { capturing: false, busy: false, transcribing: { you: false, them: false } };
 let sttDisabled = false; // set when the key can't reach any speech model (stops retry spam)
 const buffers = { you: [], them: [] };
+// Utterance batchers for every batch STT provider (named for publik, where they started).
 const publikSttBatchers = { you: new UtteranceBatcher(), them: new UtteranceBatcher() };
 const sttInFlight = { you: Promise.resolve(null), them: Promise.resolve(null) }; // the channel's transcription request, if any
 let sttSession = 0; // one per listening session; a piece only ever joins the session it was heard in
@@ -133,6 +134,7 @@ const lastSttText = { you: '', them: '' }; // the channel's latest text, whisper
 let sttSessionShown = false; // the current session has shown text (an old session's late text then waits no more)
 const NEW_SESSION_FIRST = { message: 'a new session started first' };
 let publikSttNoticeAt = 0; // last "not transcribed" notice for a lost piece (passing publik error)
+let ownSttNoticeAt = 0; // last passing own-key transcription error notice
 const transcript = []; // { channel, text, ts } — capped at MAX_TRANSCRIPT_TURNS
 const MAX_TRANSCRIPT_TURNS = 200; // ~30–40 minutes of conversation at normal pace
 let meetingMemory = null; // persists the transcript per meeting + notes; see src/meeting-memory.js
@@ -148,7 +150,6 @@ let slideTxCursor = 0; // transcript.length at last emitted slide
 const FLUSH_MS = 900;
 const STREAM_INACTIVITY_MS = 25000; // abort a stalled LLM stream so state.busy can't wedge forever
 const THINKING_PING_MS = 5000; // at most one "Thinking…" signal to the renderer per 5 s
-const MIN_BYTES = Math.floor(16000 * 2 * 0.12); // ~0.12s
 const RMS_GATE = 180;
 let flushTimer = null;
 let whisperModelManager = null;
@@ -427,36 +428,28 @@ async function flushChannel(channel) {
   const busy = state.transcribing[channel];
   const settings = store.getSettings();
   const stt = createSTT(settings);
-  const viaPublik = stt.providers[0] === publik.PUBLIK_PROVIDER;
-  // Another provider: the audio waits in the buffer while a request is in
-  // flight and goes out with the next window.
-  if (busy && !viaPublik) return;
   const chunks = buffers[channel];
   buffers[channel] = [];
   const windowPcm = chunks.length ? Buffer.concat(chunks) : null;
-  // silence gate: a window that is too short or too quiet is not speech
-  const voiced = windowPcm && windowPcm.length >= MIN_BYTES && rms16(windowPcm) >= RMS_GATE ? windowPcm : null;
-  let pcm = voiced;
-  if (viaPublik) {
-    // publik API: whole utterances cut at pauses, so two busy channels stay
-    // under the key's 60 requests a minute and a question is never cut inside
-    // a word; a sentence reaches whisper within about 10 s of its end
-    // (src/publik-stt-batcher.js). The batcher gets the raw window, pauses
-    // included: it finds them in 30 ms frames. While this channel's request
-    // is in flight, the window still goes in (each pause is found where it
-    // is), and nothing is sent: a piece after a pause waits for its own
-    // request (0.2.12 smoke: "No." after a 2 s pause was joined to the
-    // sentence before it while a slow request ran, and whisper dropped it).
-    if (busy) { publikSttBatchers[channel].feed(windowPcm); return; }
-    pcm = publikSttBatchers[channel].push(windowPcm);
-  } else {
-    publikSttBatchers[channel].reset();
-  }
+  // Every batch provider (publik, and an own OpenAI / Groq / Gemini / Custom
+  // key) sends whole utterances cut at pauses (src/publik-stt-batcher.js).
+  // Own keys used to send each raw 900 ms window: words were cut in half at
+  // every window edge and whisper guessed at the fragments, and two busy
+  // channels made up to ~130 requests a minute, past Groq's and OpenAI's
+  // lower-tier limits. A sentence reaches whisper within about 10 s of its
+  // end and a question is never cut inside a word. The batcher gets the raw
+  // window, pauses included: it finds them in 30 ms frames. While this
+  // channel's request is in flight, the window still goes in (each pause is
+  // found where it is), and nothing is sent: a piece after a pause waits for
+  // its own request (0.2.12 smoke: "No." after a 2 s pause was joined to the
+  // sentence before it while a slow request ran, and whisper dropped it).
+  if (busy) { publikSttBatchers[channel].feed(windowPcm); return; }
+  const pcm = publikSttBatchers[channel].push(windowPcm);
   if (!pcm) return;
-  // After publik refused for good (balance used up, a refused request), do
-  // not send every utterance again; listening resumes on the next start or
-  // a Settings save, which clear sttDisabled.
-  if (sttDisabled && stt.providers[0] === publik.PUBLIK_PROVIDER) return;
+  // After a provider refused for good (a rejected key, publik's balance used
+  // up), do not send every utterance again; listening resumes on the next
+  // start or a Settings save, which clear sttDisabled.
+  if (sttDisabled) return;
 
   const session = sttSession;
   // A piece that starts at a cut goes with the text before it, so whisper
@@ -597,13 +590,13 @@ function startSttSession() {
   sttSessionShown = false;
 }
 
-// The session stopped: what the publik batchers still hold (the sentence
+// The session stopped: what the utterance batchers still hold (the sentence
 // being spoken at that moment, and audio that arrived since the last flush)
 // is taken now, before the buffers are cleared.
 function takeHeldAudio() {
   const settings = store.getSettings();
   const stt = createSTT(settings);
-  if (stt.providers[0] !== publik.PUBLIK_PROVIDER || sttDisabled) return null;
+  if (!stt.available || sttDisabled) return null;
   const pieces = {};
   for (const channel of ['you', 'them']) {
     const batcher = publikSttBatchers[channel];
@@ -702,14 +695,20 @@ function handleSttError(err, settings) {
     if (err.action) publikHandleErrorAction(err.action);
     return;
   }
-  const isQuota = err.status === 429 || err.code === 'RESOURCE_EXHAUSTED' || (err.message && err.message.includes('Quota exceeded'));
-  const noAccess = err.status === 403 || err.status === 401 || err.code === 'model_not_found' || isQuota;
-  sttDisabled = true; // stop hammering the API every few seconds
+  // An own key: only a rejected key or a missing model is permanent. A quota
+  // limit is waited out inside createSTT (30 s local back-off) and a network
+  // blip or 5xx is gone by the next utterance -- before, ANY error switched
+  // transcription off for the rest of the session.
+  const noAccess = err.status === 403 || err.status === 401 || err.status === 404 || err.code === 'model_not_found';
   if (noAccess) {
-    send('status', { message: `Transcription off: your ${err.provider} key was rejected or hit a quota limit. Update your key in Settings to resume.` });
-  } else {
-    send('status', { message: 'Transcription error (' + err.provider + '): ' + err.message });
+    sttDisabled = true;
+    send('status', { message: `Transcription off: your ${err.provider} key was rejected or its speech model is unavailable. Update it in Settings to resume.` });
+    return;
   }
+  const now = Date.now();
+  if (now - ownSttNoticeAt < 30000) return; // one notice per 30 s, not one per utterance
+  ownSttNoticeAt = now;
+  send('status', { message: 'Transcription error (' + err.provider + '): ' + err.message + ' Listening goes on.' });
 }
 
 function startFlushLoop() {
@@ -726,10 +725,13 @@ function initStreamingSTT() {
   ['you', 'them'].forEach((channel) => {
     let instance = null; // set below; lets the callbacks tell a stale instance from the live one
     const sttInstance = createStreamingSTT(settings, channel, {
-      onTranscript: (ch, text) => {
+      onTranscript: (ch, text, meta) => {
         if (instance && streamingSTT[ch] !== instance) return; // stale instance after a stop/start
 
         const turn = { channel: ch, text, ts: Date.now() };
+        // meta.marked: the same words with unclear ones as [word?]. Only the
+        // model sees it (src/prompts.js formatTranscript); the UI shows `text`.
+        if (meta && meta.marked) turn.marked = meta.marked;
         pushTranscript(turn);
         send('transcript', turn);
         send('stt:final', { channel: ch, text });
@@ -744,6 +746,10 @@ function initStreamingSTT() {
         // and start the batch loop alongside them (double transcription).
         if (instance && streamingSTT[channel] !== instance) return;
         console.log('[streaming-stt] error', err.provider, err.message);
+        // A transient socket error reconnects inside the STT class (and a
+        // per-request server error leaves the session working): falling back
+        // to batch on it gave up live captions for the rest of the session.
+        if (err.fatal === false) return;
         const batchFallbackAvailable = createSTT(settings).available;
         stopStreamingSTT(); // close WebSockets and clear keep-alive intervals
         if (batchFallbackAvailable) {
@@ -1043,10 +1049,28 @@ async function setCapturing(active) {
 }
 
 // -------- feature runner --------
+// A new question REPLACES the answer still streaming instead of being dropped.
+// Before, a shortcut pressed mid-answer did nothing until the old answer
+// finished, though the newest question is nearly always the one that matters.
+// The old run is cancelled (its request aborted, so it stops being billed) and
+// its bubble finalized before the new one starts; it sends nothing after that.
+let activeRun = null; // { cancel(): void }
+
+function supersedeActiveRun() {
+  const old = activeRun;
+  if (!old) return;
+  activeRun = null;
+  old.cancel();
+  send('llm:done', { superseded: true });
+}
+
 async function runFeature(mode, userText) {
-  if (state.busy) return;
   const def = MODES[mode];
   if (!def) return;
+  supersedeActiveRun();
+  const run = { guard: null, cancelled: false, cancel() { this.cancelled = true; if (this.guard) this.guard.cancel('superseded by a newer question'); } };
+  activeRun = run;
+  const live = () => activeRun === run && !run.cancelled;
   state.busy = true;
   let streamSettled = false; // drop stray tokens from a stream we've already abandoned
   try {
@@ -1101,6 +1125,7 @@ async function runFeature(mode, userText) {
             : 'Screen capture failed. Check your desktop capture permissions, then try again.';
         send('status', { message });
       }
+      if (!live()) return; // replaced while the screenshot was taken
     }
 
     // Follow-up / Recap have nothing to work with before anything was heard —
@@ -1129,6 +1154,7 @@ async function runFeature(mode, userText) {
     // When it gives up, the HTTP request is cancelled too (guard.signal), so the
     // provider stops generating and billing an answer cue no longer shows.
     const guard = giveUpTimer(STREAM_INACTIVITY_MS, 'the model stopped responding (timed out). Please try again.');
+    run.guard = guard;
     const rearm = guard.rearm;
     // A reasoning model streams its thinking before any text: that is
     // activity too, so a long think is not called a stalled stream. While it
@@ -1165,6 +1191,7 @@ async function runFeature(mode, userText) {
       streamSettled = true;
       guard.clear();
     }
+    if (!live()) return;
     send('llm:done', {});
     // The own key answered: it is not bad (any more).
     clearOwnKeyFailed(settings.provider);
@@ -1172,6 +1199,7 @@ async function runFeature(mode, userText) {
     // GET /wallet shortly after the answer — one request per answer, debounced.
     if (settings.provider === publik.PUBLIK_PROVIDER) publikScheduleWalletRefresh();
   } catch (e) {
+    if (!live()) return; // superseded: the newer question owns the answer area now
     recordEvent({ level: 'error', event: e && e.emptyAnswer ? 'llm_empty_answer' : 'llm_failed', msg: e && e.message ? e.message : String(e), frame: 'runFeature', context: { mode, provider: store.getSettings().provider, finishReason: (e && e.finishReason) || null, stopKind: (e && e.stopKind) || null, retryFailed: (e && e.retryFailed) || null } });
     // A bad own key: plain words, "Switch to publik" first, "Fix my key"
     // second; never the provider's raw 401.
@@ -1185,7 +1213,10 @@ async function runFeature(mode, userText) {
     if (action) publikHandleErrorAction(action);
   } finally {
     streamSettled = true;
-    state.busy = false;
+    if (activeRun === run) {
+      activeRun = null;
+      state.busy = false;
+    }
   }
 }
 

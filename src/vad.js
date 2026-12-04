@@ -30,6 +30,7 @@ class AdaptiveVAD {
     this.speechFrameCount = 0;
     this.silenceFrameCount = 0;
     this.totalSpeechFrames = 0;
+    this._carry = null; // partial frame left over from the previous chunk
 
     // Callbacks
     this.onSpeechStart = options.onSpeechStart || (() => {});
@@ -37,17 +38,24 @@ class AdaptiveVAD {
     this.onVADState = options.onVADState || (() => {});
   }
 
-  // Process a chunk of Int16 PCM audio
+  // Process a chunk of Int16 PCM audio. Chunks rarely align to the 30ms frame
+  // size (the capture worklet sends 100ms = 3.33 frames), so the leftover tail
+  // is carried into the next call instead of being silently dropped — dropping
+  // it skewed the frame clock and could miss short onsets.
   processChunk(pcmBuffer) {
-    const samples = pcmBuffer.length / 2;
-    let offset = 0;
-
-    while (offset + this.frameSize * 2 <= pcmBuffer.length) {
-      const frame = pcmBuffer.slice(offset, offset + this.frameSize * 2);
-      const energy = this._computeRMS(frame);
-      this._processFrame(energy);
-      offset += this.frameSize * 2;
+    const frameBytes = this.frameSize * 2;
+    let buf = pcmBuffer;
+    if (this._carry && this._carry.length) {
+      buf = Buffer.concat([this._carry, pcmBuffer]);
+      this._carry = null;
     }
+    let offset = 0;
+    while (offset + frameBytes <= buf.length) {
+      const frame = buf.subarray(offset, offset + frameBytes);
+      this._processFrame(this._computeRMS(frame));
+      offset += frameBytes;
+    }
+    if (offset < buf.length) this._carry = Buffer.from(buf.subarray(offset));
   }
 
   _computeRMS(frame) {
@@ -135,6 +143,7 @@ class AdaptiveVAD {
     this.silenceFrameCount = 0;
     this.totalSpeechFrames = 0;
     this.noiseFloor = 80;
+    this._carry = null;
   }
 }
 
