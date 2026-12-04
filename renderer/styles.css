@@ -245,6 +245,35 @@ button:focus { outline: none; }
   margin: 12px 0;
 }
 .ai-text code { font-family: var(--mono); font-size: 0.92em; }
+/* Fenced code in an answer: a slim header with the language and a copy button. */
+.ai-text .code-block {
+  margin: 12px 0;
+  background: rgba(0,0,0,0.35);
+  border: 1px solid rgba(255,255,255,0.08);
+  border-radius: 10px;
+  overflow: hidden;
+}
+.ai-text .code-block pre { margin: 0; border: 0; border-radius: 0; background: none; padding-top: 4px; }
+.ai-text .code-head {
+  display: flex; align-items: center; justify-content: space-between;
+  height: 28px; padding: 0 6px 0 14px;
+}
+.ai-text .code-lang {
+  font-family: var(--mono); font-size: 11px; color: var(--tx-mut);
+  text-transform: lowercase; letter-spacing: 0.02em;
+  -webkit-user-select: none; user-select: none;
+}
+.ai-text .code-copy {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 24px; height: 24px; padding: 0;
+  border: 1px solid transparent; border-radius: var(--r-keycap);
+  background: transparent; color: var(--tx-mut); cursor: pointer;
+  transition: color 120ms ease, background-color 120ms ease, border-color 120ms ease;
+}
+.ai-text .code-copy:hover { color: var(--tx-1); background: var(--fill-2); border-color: var(--bd-hair); }
+.ai-text .code-copy:active { transform: scale(0.94); }
+.ai-text .code-copy:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.ai-text .code-copy.copied { color: var(--live); }
 .ai-text p code { background: rgba(255,255,255,0.10); padding: 1px 5px; border-radius: 5px; }
 .ai-thinking { color: var(--tx-mut); font-style: italic; margin-right: 4px; }
 .ai-caret { display:inline-block; width:7px; height:1.05em; vertical-align:-2px; background: var(--accent); border-radius:1px; animation: blink 1s step-end infinite; margin-left: 2px; }

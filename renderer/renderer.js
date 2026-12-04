@@ -68,8 +68,16 @@
     for (const raw of lines) {
       const line = raw;
       if (/^```/.test(line.trim())) {
-        if (!inCode) { flushP(); if (inList) { html += '</ul>'; inList = false; } html += '<pre><code>'; inCode = true; }
-        else { html += '</code></pre>'; inCode = false; }
+        if (!inCode) {
+          flushP(); if (inList) { html += '</ul>'; inList = false; }
+          // A fenced block gets a small header: its language, if the fence
+          // names one, and a copy button (its icon is added by
+          // decorateCodeBlocks). Inline `code` gets none.
+          const lang = (/^```\s*([\w+#.-]+)/.exec(line.trim()) || [])[1] || '';
+          html += '<div class="code-block"><div class="code-head"><span class="code-lang">' + esc(lang) + '</span>' +
+            '<button type="button" class="code-copy" title="Copy code" aria-label="Copy code"></button></div><pre><code>';
+          inCode = true;
+        } else { html += '</code></pre></div>'; inCode = false; }
         continue;
       }
       if (inCode) { html += esc(line) + '\n'; continue; }
@@ -77,9 +85,34 @@
       if (line.trim() === '') { flushP(); if (inList) { html += '</ul>'; inList = false; } continue; }
       buf.push(line.trim());
     }
-    flushP(); if (inList) html += '</ul>'; if (inCode) html += '</code></pre>';
+    flushP(); if (inList) html += '</ul>'; if (inCode) html += '</code></pre></div>';
     return html;
   }
+
+  function decorateCodeBlocks(root) {
+    for (const btn of root.querySelectorAll('.code-copy')) btn.innerHTML = icon('copy', { size: 14 });
+  }
+
+  // One listener for every answer's copy buttons. The code's own text is
+  // copied (no language label, no button), with the trailing newline the
+  // renderer adds removed. The icon turns into a check for a moment.
+  messages.addEventListener('click', async (e) => {
+    const btn = e.target.closest('.code-copy');
+    if (!btn) return;
+    const code = btn.closest('.code-block').querySelector('pre code');
+    const text = code ? code.textContent.replace(/\n$/, '') : '';
+    let ok = false;
+    try { ok = await cue.copyText(text); } catch (_) { ok = false; }
+    clearTimeout(btn._reset);
+    btn.classList.toggle('copied', ok);
+    btn.innerHTML = icon(ok ? 'check' : 'x', { size: 14 });
+    btn.title = ok ? 'Copied' : 'Could not copy';
+    btn._reset = setTimeout(() => {
+      btn.classList.remove('copied');
+      btn.innerHTML = icon('copy', { size: 14 });
+      btn.title = 'Copy code';
+    }, 1500);
+  });
 
   function clearMessages() { messages.innerHTML = ''; aiEl = null; caretEl = null; }
 
@@ -140,6 +173,7 @@
     if (!aiEl) return;
     const raw = aiEl.dataset.raw || '';
     aiEl.innerHTML = renderMarkdown(raw);
+    decorateCodeBlocks(aiEl);
     aiEl = null; caretEl = null;
     scrollAnswerToEnd(); // the final text (or the honest message) can be taller
   }
