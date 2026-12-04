@@ -184,6 +184,11 @@ test('the gate window draws the embedded page in a sheet of its own: memory-only
   assert.match(signIn, /setWindowOpenHandler\(\(\) => \(\{ action: "deny" \}\)\)/);
   assert.match(signIn, /startsWith\("\/embed\/done"\)/);
   assert.doesNotMatch(signIn, /openExternal/);
+  // One window may open: publik's /signin-popup, for the Google and GitHub buttons. It is a child of the view.
+  assert.match(signIn, /if \(!isSignInPopup\(url\)\) return \{ action: "deny" \};/);
+  assert.match(signIn, /parent: view, modal: false/);
+  assert.match(gate, /u\.pathname === "\/signin-popup"/);
+  assert.match(gate, /searchParams\.set\("signin", "popup"\)/);
   assert.equal(require('../src/publik.js').embedUrlOf(null, 'https://publikhq.com/claim/AB12-CD34'), 'https://publikhq.com/embed/claim/AB12-CD34');
   assert.equal(require('../src/publik.js').embedUrlOf('https://evil.example/embed/claim/AB12-CD34', null), null);
 });

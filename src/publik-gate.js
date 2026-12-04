@@ -64,6 +64,27 @@ ${screen.note ? `<p class="note">${esc(screen.note)}</p>` : ""}
 </script></body></html>`;
 }
 
+/** publik's sign-in window for Google and GitHub: the only address the sign-in view may open. */
+function isSignInPopup(url) {
+  try {
+    const u = new URL(String(url));
+    return u.protocol === "https:" && /^(www\.)?publikhq\.com$/.test(u.hostname) && u.pathname === "/signin-popup";
+  } catch {
+    return false;
+  }
+}
+
+/** `?signin=popup` tells publik's sign-in page that this view lets it open that window (not the plans page). */
+function withPopupSignIn(embedUrl) {
+  try {
+    const u = new URL(String(embedUrl));
+    if (u.pathname.startsWith("/embed/claim/") && !u.searchParams.has("signin")) u.searchParams.set("signin", "popup");
+    return u.toString();
+  } catch {
+    return String(embedUrl);
+  }
+}
+
 /**
  * The embedded sign-in view: publikhq.com/embed/claim/<CODE> in a window of the app's own, a sheet on
  * `parent`. Nothing leaves it: every new-window request is refused, and its session is in memory only
@@ -80,7 +101,25 @@ function openSignInView(embedUrl, { parent = null, modal = true, show = true } =
     webPreferences: { partition: "publik-embed", contextIsolation: true, nodeIntegration: false, sandbox: true },
   });
   view.setMenuBarVisibility(false);
-  view.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+  // One window may open from the view: publik's own /signin-popup, for "Continue with Google" and
+  // "Continue with GitHub" (those two refuse to show in an embedded page). It is a child of the view, it keeps
+  // its session in memory only, and nothing may open from it. Every other request is refused.
+  view.webContents.setWindowOpenHandler(({ url }) => {
+    if (!isSignInPopup(url)) return { action: "deny" };
+    return {
+      action: "allow",
+      overrideBrowserWindowOptions: {
+        parent: view, modal: false, width: 500, height: 680, minWidth: 380, minHeight: 520,
+        title: "Sign in with publik", autoHideMenuBar: true, minimizable: false, maximizable: false, fullscreenable: false,
+        webPreferences: { partition: "publik-embed", contextIsolation: true, nodeIntegration: false, sandbox: true },
+      },
+    };
+  });
+  view.webContents.on("did-create-window", (child) => {
+    child.setMenuBarVisibility(false);
+    child.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+    child.webContents.on("will-navigate", (e, url) => { if (!/^https:\/\//i.test(String(url))) e.preventDefault(); });
+  });
   // Only web pages load here: a link with another scheme cannot start another app.
   view.webContents.on("will-navigate", (e, url) => { if (!/^https:\/\//i.test(String(url))) e.preventDefault(); });
   const seen = (url) => {
@@ -94,7 +133,7 @@ function openSignInView(embedUrl, { parent = null, modal = true, show = true } =
   view.webContents.on("did-navigate-in-page", (_e, url) => seen(url));
   if (show) view.once("ready-to-show", () => { if (!view.isDestroyed()) view.show(); });
   const result = new Promise((resolve) => view.on("closed", () => resolve(outcome)));
-  view.loadURL(String(embedUrl)).catch(() => { if (!view.isDestroyed()) view.close(); });
+  view.loadURL(withPopupSignIn(embedUrl)).catch(() => { if (!view.isDestroyed()) view.close(); });
   return { view, result };
 }
 
