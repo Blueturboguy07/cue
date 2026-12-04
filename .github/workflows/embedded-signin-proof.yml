@@ -10,6 +10,11 @@ on:
         description: Release to prove, e.g. v0.2.19
         required: true
         type: string
+      buttons_only:
+        description: Check only the Google and GitHub buttons (no email, no code)
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -28,6 +33,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.tag }}
           ARCH: arm64
+          BUTTONS_ONLY: ${{ inputs.buttons_only }}
           PROOF_EMAIL: ${{ secrets.PROOF_EMAIL }}
           PROOF_KEY: ${{ secrets.PROOF_KEY }}
         run: node .github/scripts/embedded-signin-proof.cjs

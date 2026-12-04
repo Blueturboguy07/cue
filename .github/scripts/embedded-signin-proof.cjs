@@ -23,7 +23,7 @@ function cdp(wsUrl) {
   ws.onmessage = (e) => { const m = JSON.parse(e.data); if (m.id && waits.has(m.id)) { waits.get(m.id)(m); waits.delete(m.id); } };
   const ready = new Promise((res, rej) => { ws.onopen = res; ws.onerror = rej; });
   const send = async (method, params = {}) => { await ready; const n = ++id; ws.send(JSON.stringify({ id: n, method, params })); return new Promise((res) => waits.set(n, res)); };
-  const js = async (expression) => { const r = await send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true }); return r.result && r.result.result ? r.result.result.value : undefined; };
+  const js = async (expression) => { const r = await send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true, userGesture: true }); return r.result && r.result.result ? r.result.result.value : undefined; };
   return { js, close: () => { try { ws.close(); } catch {} } };
 }
 async function waitTarget(pred, ms, what) {
@@ -88,6 +88,14 @@ async function readCode() {
         await waitJs(page, 'document.querySelector("[data-embed-providers]")', 20_000);
       }
       check('no browser process started for Google or GitHub', browsers() <= before, `before ${before}, after ${browsers()}`);
+      if (process.env.BUTTONS_ONLY === 'true') {
+        // No email and no code: only the buttons and their windows are checked.
+        console.log('BUTTONS_ONLY: stop before the email sign-in');
+        page.close(); gate.close();
+        try { process.kill(-child.pid, 'SIGKILL'); } catch { /* gone */ }
+        console.log(fails ? `FAILED ${fails}` : 'PASSED');
+        process.exit(fails ? 1 : 0);
+      }
       await page.js('document.querySelector("[data-embed-use-email]").click()');
     }
     if (!(await waitJs(page, 'document.getElementById("embed-email")', 60_000))) throw new Error('no email field');
