@@ -73,6 +73,23 @@ async function readCode() {
     const embedT = await waitTarget((t) => /^https:\/\/publikhq\.com\/embed\/claim\//.test(t.url), 60_000, 'the publik page in a cue window');
     check('the publik sign-in page opened in a window of cue itself', true, 'https://publikhq.com/embed/claim/<code>');
     const page = cdp(embedT.webSocketDebuggerUrl);
+    // 0.2.21: Google and GitHub buttons first. Each opens publik's sign-in window as a window of cue, no browser.
+    if (await waitJs(page, 'document.querySelector("[data-embed-providers]")', 30_000)) {
+      const labels = await page.js('[...document.querySelectorAll("[data-embed-providers] button")].map((b) => b.innerText).join(" | ")');
+      check('the page shows the Google and GitHub buttons', /Continue with Google \| Continue with GitHub/.test(labels || ''), labels);
+      for (const [provider, host] of [['google', /^https:\/\/accounts\.google\.com\//], ['github', /^https:\/\/github\.com\/login/]]) {
+        await page.js(`document.querySelector("[data-provider=${provider}]").click()`);
+        const popupT = await waitTarget((t) => t.id !== embedT.id && (host.test(t.url) || t.url.includes('/signin-popup')), 30_000, `the ${provider} window`).catch(() => null);
+        let at = popupT ? popupT.url : '';
+        for (const end = Date.now() + 30_000; popupT && Date.now() < end && !host.test(at); await sleep(500)) at = ((await targets()).find((t) => t.id === popupT.id) || {}).url || at;
+        check(`${provider}: its sign-in page opened in a window of cue`, !!popupT && host.test(at), at.split('?')[0]);
+        if (popupT) await fetch(`http://127.0.0.1:${PORT}/json/close/${popupT.id}`).catch(() => {});
+        await page.js('[...document.querySelectorAll("button")].find((b) => b.innerText === "Cancel")?.click()');
+        await waitJs(page, 'document.querySelector("[data-embed-providers]")', 20_000);
+      }
+      check('no browser process started for Google or GitHub', browsers() <= before, `before ${before}, after ${browsers()}`);
+      await page.js('document.querySelector("[data-embed-use-email]").click()');
+    }
     if (!(await waitJs(page, 'document.getElementById("embed-email")', 60_000))) throw new Error('no email field');
     await setInput(page, 'embed-email', PROOF_EMAIL);
     await page.js('document.querySelector("form button[type=submit]").click()');
