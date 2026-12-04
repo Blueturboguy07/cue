@@ -82,7 +82,9 @@ async function readCode() {
         const popupT = await waitTarget((t) => t.id !== embedT.id && (host.test(t.url) || t.url.includes('/signin-popup')), 30_000, `the ${provider} window`).catch(() => null);
         let at = popupT ? popupT.url : '';
         for (const end = Date.now() + 30_000; popupT && Date.now() < end && !host.test(at); await sleep(500)) at = ((await targets()).find((t) => t.id === popupT.id) || {}).url || at;
-        check(`${provider}: its sign-in page opened in a window of cue`, !!popupT && host.test(at), at.split('?')[0]);
+        const seen = (await targets()).map((t) => t.url.split('?')[0].slice(0, 60)).join(' , ');
+        const words = await page.js('document.body.innerText.replace(/\\s+/g, " ").slice(0, 160)');
+        check(`${provider}: its sign-in page opened in a window of cue`, !!popupT && host.test(at), `${at.split('?')[0]} | windows: ${seen} | page: ${words}`);
         if (popupT) await fetch(`http://127.0.0.1:${PORT}/json/close/${popupT.id}`).catch(() => {});
         await page.js('[...document.querySelectorAll("button")].find((b) => b.innerText === "Cancel")?.click()');
         await waitJs(page, 'document.querySelector("[data-embed-providers]")', 20_000);
