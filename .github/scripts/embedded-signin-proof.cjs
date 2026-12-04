@@ -86,6 +86,9 @@ async function readCode() {
         const words = await page.js('document.body.innerText.replace(/\\s+/g, " ").slice(0, 160)');
         check(`${provider}: its sign-in page opened in a window of cue`, !!popupT && host.test(at), `${at.split('?')[0]} | windows: ${seen} | page: ${words}`);
         if (popupT) await fetch(`http://127.0.0.1:${PORT}/json/close/${popupT.id}`).catch(() => {});
+        // Wait until that window is gone: a press in the same instant would reuse the closing window by its name.
+        for (const end = Date.now() + 15_000; popupT && Date.now() < end && (await targets()).some((t) => t.id === popupT.id); ) await sleep(300);
+        await sleep(1000);
         await page.js('[...document.querySelectorAll("button")].find((b) => b.innerText === "Cancel")?.click()');
         await waitJs(page, 'document.querySelector("[data-embed-providers]")', 20_000);
       }
