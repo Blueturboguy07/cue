@@ -15,6 +15,7 @@ const { MODES } = require('./src/prompts');
 const { rms16 } = require('./src/wav');
 const { createStreamingSTT } = require('./src/stt-streaming');
 const { AdaptiveVAD, AudioRingBuffer } = require('./src/vad');
+const { createSessionStore } = require('./src/sessions');
 const { buildInterviewContext, detectCategory } = require('./src/interview-context');
 const { startAppLink, stopAppLink, recordEvent, appLinkConsentState, revokeAppLinkCaller } = require('./src/applink');
 const publik = require('./src/publik-ui');
@@ -154,6 +155,8 @@ let flushTimer = null;
 let whisperModelManager = null;
 let localWhisperTranscriber = null;
 let activeWhisperModelId = null;
+let sessionStore = null; // saved Q&A sessions (see src/sessions.js)
+let currentSessionId = null; // null until the next answered question starts a session
 let desiredCaptureState = false;
 let captureTransition = Promise.resolve(false);
 
@@ -873,6 +876,10 @@ async function pollSlides() {
     const slide = slideStore.add({ hash: newHash, caption, txStart, txEnd });
     slideTxCursor = txEnd;
     send('slides:update', { count: slideStore.count(), last: slide });
+    // Off by default: slide screenshots stay in memory unless the person opts in.
+    if (store.getSettings().slides && store.getSettings().slides.saveToSessions) {
+      saveSessionTurn(currentSessionId, { mode: 'slide', question: '', answer: caption, imageDataUrl, status: 'complete' });
+    }
     recordEvent({ level: 'info', event: 'slide_captured', msg: 'slide ' + slideStore.count() + ' captioned' });
   } catch (e) {
     const msg = (e && e.message) || String(e);
@@ -1043,18 +1050,38 @@ async function setCapturing(active) {
 }
 
 // -------- feature runner --------
+// Saves a question, its answer (or the part that arrived) and the screenshot Cue sent to the current session.
+// status: 'complete', 'stopped' (cut off mid-answer) or 'failed' (no answer). A failed question is kept too.
+// Failures are logged and never break the answer the user is already reading.
+function saveSessionTurn(askedSessionId, { mode, question, answer, imageDataUrl, status = 'complete', error = null }) {
+  if (!sessionStore) return;
+  if (status === 'complete' && !(answer || '').trim()) return;
+  try {
+    const id = sessionStore.appendTurn(askedSessionId, { mode, question, answer, imageDataUrl, status, error });
+    // Only move "current" to the saved session if the user hasn't started a new one meanwhile.
+    if (currentSessionId === askedSessionId) currentSessionId = id;
+  } catch (e) {
+    recordEvent({ level: 'error', event: 'session_save_failed', msg: e && e.message ? e.message : String(e), frame: 'saveSessionTurn', context: { mode } });
+  }
+}
+
 async function runFeature(mode, userText) {
   if (state.busy) return;
   const def = MODES[mode];
   if (!def) return;
   state.busy = true;
   let streamSettled = false; // drop stray tokens from a stream we've already abandoned
+  let answer = ''; // full streamed reply, saved to the session once it completes
+  let imageDataUrl = null; // the screenshot sent with this question, if any
+  let questionText = userText || ''; // what the session shows as the question
+  const sessionAtAsk = currentSessionId; // the session this question belongs to, even if the user starts a new one meanwhile
   try {
     const settings = store.getSettings();
     const llm = createLLM(settings);
     const userBubble = def.userBubble !== null
       ? def.userBubble
       : (mode === 'ask' ? userText : mode === 'answerThis' ? `"${(userText || '').slice(0, 60)}${userText && userText.length > 60 ? '…' : ''}"` : null);
+    questionText = userText || userBubble || '';
     const category = mode !== 'leetcode' ? detectCategory(transcript) : null;
     send('llm:start', { userBubble, small: !!def.small, category });
 
@@ -1086,7 +1113,7 @@ async function runFeature(mode, userText) {
       return;
     }
 
-    let imageDataUrl = null;
+    imageDataUrl = null;
     if (def.needsScreen) {
       try {
         imageDataUrl = await captureScreenshot();
@@ -1151,7 +1178,7 @@ async function runFeature(mode, userText) {
           system,
           turns: [{ role: 'user', text: built }],
           imageDataUrl,
-          onToken: (t) => { if (streamSettled) return; answerStarted = true; rearm(); send('llm:token', { text: t }); },
+          onToken: (t) => { if (streamSettled) return; answerStarted = true; rearm(); answer += t; send('llm:token', { text: t }); },
           onActivity: noteActivity,
           signal: guard.signal,
           onResponse: settings.provider === publik.PUBLIK_PROVIDER ? (res) => publikNoteHeaders(res && res.headers) : undefined,
@@ -1171,8 +1198,13 @@ async function runFeature(mode, userText) {
     // Streams settle after their headers, so the charge is reconciled from
     // GET /wallet shortly after the answer — one request per answer, debounced.
     if (settings.provider === publik.PUBLIK_PROVIDER) publikScheduleWalletRefresh();
+    saveSessionTurn(sessionAtAsk, { mode, question: questionText, answer, imageDataUrl, status: 'complete' });
   } catch (e) {
     recordEvent({ level: 'error', event: e && e.emptyAnswer ? 'llm_empty_answer' : 'llm_failed', msg: e && e.message ? e.message : String(e), frame: 'runFeature', context: { mode, provider: store.getSettings().provider, finishReason: (e && e.finishReason) || null, stopKind: (e && e.stopKind) || null, retryFailed: (e && e.retryFailed) || null } });
+    // Keep the question even when no answer came back: an answer that began
+    // and was cut off is "stopped", one with no text at all is "failed".
+    const reason = e && e.message ? e.message : String(e);
+    saveSessionTurn(sessionAtAsk, { mode, question: questionText, answer, imageDataUrl, status: answer.trim() ? 'stopped' : 'failed', error: reason });
     // A bad own key: plain words, "Switch to publik" first, "Fix my key"
     // second; never the provider's raw 401.
     if (e && e.ownKeyFailed) {
@@ -1614,6 +1646,22 @@ ipcMain.handle('slides:clear', () => {
   send('slides:update', { count: 0, last: null });
   return { ok: true };
 });
+ipcMain.handle('sessions:list', () => ({
+  currentId: currentSessionId,
+  sessions: sessionStore ? sessionStore.list() : []
+}));
+ipcMain.handle('sessions:get', (_e, id) => (sessionStore ? sessionStore.get(id) : null));
+ipcMain.handle('sessions:image', (_e, { id, turnId }) => (sessionStore ? sessionStore.imageDataUrl(id, turnId) : null));
+// Clears the current session so the next answered question starts a new one.
+ipcMain.handle('sessions:new', () => {
+  currentSessionId = null;
+  return { ok: true };
+});
+ipcMain.handle('sessions:delete', (_e, id) => {
+  if (!sessionStore) throw new Error('Session history is not ready yet.');
+  if (id === currentSessionId) currentSessionId = null;
+  return sessionStore.remove(id);
+});
 ipcMain.on('ask', (_e, payload) => runFeature(payload.mode, payload.text));
 ipcMain.on('mic:pcm', (_e, arrayBuffer) => { if (state.capturing) routeAudio('you', arrayBuffer); });
 ipcMain.on('system:pcm', (_e, arrayBuffer) => { if (state.capturing) routeAudio('them', arrayBuffer); });
@@ -1820,6 +1868,7 @@ function launchApp() {
   }
 
   whisperModelManager = new WhisperModelManager({ userDataPath: app.getPath('userData') });
+  sessionStore = createSessionStore({ dir: path.join(app.getPath('userData'), 'sessions') });
 
   meetingMemory = createMeetingMemory({
     store: createMeetingStore({ file: path.join(app.getPath('userData'), 'meetings.json'), debounceMs: 1500 }),

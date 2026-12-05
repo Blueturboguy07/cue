@@ -74,11 +74,13 @@ const DEFAULTS = {
   // Overlay opacity (1 = fully opaque). Clamped so the window never vanishes.
   opacity: 1,
   // Slides: opt-in auto slide tracking (memory-only, forwarded, never written to disk).
+  // saveToSessions: also keep each caption and its screenshot in a saved session. Off by default.
   slides: {
     enabled: false,
     intervalMs: 3000,
     threshold: 5,
-    maxSlides: 50
+    maxSlides: 50,
+    saveToSessions: false
   },
   // Per-caller consent for the app-link get_slides action, separate from the
   // link's coarse read/action scopes: a caller already trusted to start/stop
