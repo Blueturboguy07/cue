@@ -790,6 +790,11 @@ async function streamOllama({ apiKey, model, system, turns, imageDataUrl, maxTok
 // and screenshot questions on the fast tier) gets 4,096. The user pays for
 // the tokens used, not for the cap.
 const PUBLIK_THINKING_HEADROOM = { fast: 2048, smart: 4096 };
+const OWN_KEY_THINKING_HEADROOM = { fast: 1024, smart: 4096 };
+const OWN_KEY_HEADROOM_PROVIDERS = new Set(['groq', 'cerebras', 'minimax', 'deepseek', 'anthropic', CUSTOM_PROVIDER]);
+function ownKeyOutputCap(visibleTokens, smart) {
+  return visibleTokens + (smart ? OWN_KEY_THINKING_HEADROOM.smart : OWN_KEY_THINKING_HEADROOM.fast);
+}
 function publikOutputCap(visibleTokens, model) {
   const room = model === publik.DEFAULT_MODELS.fast ? PUBLIK_THINKING_HEADROOM.fast : PUBLIK_THINKING_HEADROOM.smart;
   return visibleTokens + room;
@@ -902,6 +907,10 @@ function createLLM(settings) {
       } else {
         // Own keys: the request carries no publik-only fields.
         delete args.watchDone;
+        // Reasoning models (OpenAI-compatible endpoints, Claude) spend the cap on
+        // thoughts before the first word, and the cap counts both. Give them
+        // room, as Gemini and publik get, so maxTokens stays the visible budget.
+        if (OWN_KEY_HEADROOM_PROVIDERS.has(provider)) args.maxTokens = ownKeyOutputCap(args.maxTokens, !!settings.smart);
       }
       // publik branches return an Error carrying `.action`; the string
       // branches keep working unchanged.
@@ -976,6 +985,7 @@ module.exports = {
   geminiGenerationConfig,
   publikOutputCap,
   PUBLIK_THINKING_HEADROOM,
+  OWN_KEY_THINKING_HEADROOM,
   LENGTH_EMPTY_MESSAGE,
   EMPTY_ANSWER_MESSAGE,
   LENGTH_CUT_NOTE,
