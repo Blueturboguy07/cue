@@ -6,14 +6,14 @@ const store = require('./src/store');
 const { createCaptureController } = require('./src/capture-controller');
 const { abortable } = require('./src/abort');
 const { createWindowPrivacy } = require('./src/window-privacy');
-const { captureScreenshot } = require('./src/screen');
+const { captureScreenshot, MAX_DATA_URL_BYTES } = require('./src/screen');
 const { createSTT } = require('./src/stt');
 const { UtteranceBatcher } = require('./src/publik-stt-batcher');
 const { parseDocumentFile } = require('./src/resume');
 const { createLLM, normalizeProviderName } = require('./src/llm');
 const { giveUpTimer } = require('./src/give-up');
 const { checkOwnKey } = require('./src/own-key-check');
-const { MODES } = require('./src/prompts');
+const { MODES, CODING_NOTES_SYSTEM, codingNotesInput, needsCodingReasoning } = require('./src/prompts');
 const { rms16 } = require('./src/wav');
 const { createStreamingSTT } = require('./src/stt-streaming');
 const { AdaptiveVAD, AudioRingBuffer } = require('./src/vad');
@@ -115,6 +115,11 @@ const MAX_TRANSCRIPT_TURNS = 200; // ~30–40 minutes of conversation at normal 
 const sessionContext = createSessionContext(); // files loaded for this meeting; memory-only
 let meetingMemory = null; // persists the transcript per meeting + notes; see src/meeting-memory.js
 let restoredTurns = []; // turns of an interrupted meeting resumed at launch, replayed to the renderer once
+// -------- coding practice (memory-only, never written to disk) --------
+// { shots, sentShots, turns, notes, startedAt, heard }: one coding question, from Cmd+H to the next Cmd+H.
+// turns is the conversation with the model; notes, the compacted older turns (see compactCodingSession).
+// Every send re-attaches all the shots: they are never compacted.
+let codingSession = null;
 // -------- slides state (memory-only, never written to disk) --------
 let slideStore = createSlideStore({ maxSlides: 50 });
 let slideTimer = null;
@@ -213,6 +218,7 @@ function pauseSession() {
   meetingMemory?.cancelNotes();
   stoppingWhisperTranscriber?.forceStop().catch(() => {});
   cancelFeature();
+  codingSession = null; // its screenshots are pictures of the screen: drop them on pause
   cancelBatch('you'); cancelBatch('them');
   stopSlideLoop(); stopFlushLoop(); stopStreamingSTT();
   clearTimeout(publikWalletTimer);
@@ -911,10 +917,71 @@ async function stopCapturing() {
   return false;
 }
 
+// -------- coding practice: Cmd+H starts a question, Cmd+Shift+H adds screenshots, Cmd+Enter sends --------
+const MOD_KEY = process.platform === 'darwin' ? '⌘' : 'Ctrl+';
+const SHIFT_KEY = process.platform === 'darwin' ? '⇧' : 'Shift+';
+// Live-answer keys that join the coding conversation while a question is open.
+const CODING_MODES = ['say', 'assist', 'ask', 'answerThis', 'feedback'];
+function startCodingSession() {
+  if (windowPrivacy.paused) return;
+  codingSession = { shots: [], sentShots: 0, turns: [], startedAt: Date.now(), heard: new WeakSet() };
+  send('status', { message: `New coding question. ${MOD_KEY}${SHIFT_KEY}H adds a screenshot, ${MOD_KEY}Enter sends.` });
+}
+async function addProblemShot() {
+  if (windowPrivacy.paused) return;
+  if (!codingSession) startCodingSession();
+  const session = codingSession;
+  let shot = null;
+  try { shot = await captureScreenshot(); } catch (_) { /* reported below */ }
+  if (windowPrivacy.paused || codingSession !== session) return; // paused, or a new question started meanwhile
+  if (!shot) return send('status', { message: 'Screenshot failed. Check that cue has screen recording permission.' });
+  // All screenshots travel in one request, under the same size rule as a single one.
+  if (session.shots.reduce((n, s) => n + s.length, shot.length) > MAX_DATA_URL_BYTES) {
+    return send('status', { message: `No room for another screenshot. Press ${MOD_KEY}Enter to send.` });
+  }
+  session.shots.push(shot);
+  const n = session.shots.length;
+  send('status', { message: `${n} screenshot${n > 1 ? 's' : ''} in this question. ${MOD_KEY}${SHIFT_KEY}H for another, ${MOD_KEY}Enter to send.` });
+}
+// A long question would bury the follow-up that matters, or overflow a small model:
+// after an answer, the older turns fold into notes (problem, agreed constraints, current
+// code verbatim, one line per follow-up). Runs in the background, so no send waits on it.
+const CODING_COMPACT_AT = 20000; // characters; with the screenshots, still fits small-context models
+const CODING_KEEP_TURNS = 4; // the last two exchanges stay word for word
+async function compactCodingSession(session) {
+  const size = session.turns.reduce((n, t) => n + t.text.length, (session.notes || '').length);
+  if (session.compacting || size < CODING_COMPACT_AT || session.turns.length <= CODING_KEEP_TURNS) return;
+  session.compacting = true;
+  const old = session.turns.slice(0, -CODING_KEEP_TURNS);
+  try {
+    const notes = await createLLM(store.getSettings()).stream({
+      system: CODING_NOTES_SYSTEM,
+      turns: [{ role: 'user', text: codingNotesInput(session.notes, old) }],
+      maxTokens: 1600, // room for the current code verbatim
+      codingEffort: 'none',
+      onToken: () => {},
+      signal: AbortSignal.timeout(90000), // a whole answer, not an inactivity gap: nobody waits on it
+    });
+    // Turns only ever append, so the compacted ones are still the first old.length.
+    if (notes) { session.notes = String(notes); session.turns = session.turns.slice(old.length); }
+  } catch (e) {
+    console.warn('[coding] compaction failed; the full turns are kept and it retries after the next answer:', e && e.message);
+  } finally {
+    session.compacting = false;
+  }
+}
+
 // -------- feature runner --------
 async function runFeature(mode, userText) {
   if (windowPrivacy.paused) return;
   if (state.busy) return;
+  const asked = mode;
+  // While a coding question is open, every live answer is a turn in its conversation.
+  const session = codingSession && CODING_MODES.includes(mode) ? codingSession : null;
+  if (session) {
+    if (mode === 'feedback') userText = 'Coach my own answer so far: what was strong, what was missing, and what to say instead.';
+    mode = 'leetcode';
+  }
   const def = MODES[mode];
   if (!def) return;
   state.busy = true;
@@ -923,9 +990,10 @@ async function runFeature(mode, userText) {
   try {
     const settings = store.getSettings();
     const llm = createLLM(settings);
-    const userBubble = def.userBubble !== null
-      ? def.userBubble
-      : (mode === 'ask' ? userText : mode === 'answerThis' ? `"${(userText || '').slice(0, 60)}${userText && userText.length > 60 ? '…' : ''}"` : null);
+    const askedDef = MODES[asked] || def;
+    const userBubble = askedDef.userBubble !== null
+      ? askedDef.userBubble
+      : (asked === 'ask' ? userText : asked === 'answerThis' ? `"${(userText || '').slice(0, 60)}${userText && userText.length > 60 ? '…' : ''}"` : null);
     const category = mode !== 'leetcode' ? detectCategory(transcript) : null;
     // null unless context mode is on AND this question is about the loaded files.
     const ctxDocs = settings.contextMode ? sessionContext.forQuestion({ mode, transcript, userText, webSearch: llm.webSearch }) : null;
@@ -960,7 +1028,8 @@ async function runFeature(mode, userText) {
     }
 
     let imageDataUrl = null;
-    if (def.needsScreen) {
+    if (session) imageDataUrl = session.shots.length ? [...session.shots] : null;
+    else if (def.needsScreen) {
       try {
         imageDataUrl = await abortable(captureScreenshot(), request.signal);
         request.signal.throwIfAborted();
@@ -992,8 +1061,22 @@ async function runFeature(mode, userText) {
 
     const settingsForPrompt = store.getSettings();
     const contextBlock = [buildInterviewContext(settingsForPrompt, mode, transcript), ctxDocs && ctxDocs.block].filter(Boolean).join('\n\n') || null;
-    const system = def.buildSystem ? def.buildSystem(contextBlock, settingsForPrompt.aiRules || '') : (def.system || '');
-    const built = def.build({ transcript, userText: userText || '' });
+    const system = (def.buildSystem ? def.buildSystem(contextBlock, settingsForPrompt.aiRules || '') : (def.system || '')) +
+      (session && session.notes ? '\n\nNotes on this question so far, compacted from its earlier turns:\n' + session.notes : '');
+    const said = session ? transcript.filter((t) => t.ts >= session.startedAt && !session.heard.has(t)) : null; // new since the last send
+    const promptContext = session ? {
+      transcript: said,
+      userText: userText || '',
+      first: !session.turns.length,
+      shots: imageDataUrl ? imageDataUrl.length : 0,
+      newShots: imageDataUrl ? imageDataUrl.length - session.sentShots : 0,
+    } : { transcript, userText: userText || '' };
+    const built = def.build(promptContext);
+    let codingEffort;
+    if (session) {
+      codingEffort = 'none';
+      if (needsCodingReasoning(promptContext)) codingEffort = settings.smart ? 'high' : 'low';
+    }
 
     // Watchdog: a provider that stalls mid-stream would otherwise hang the await forever,
     // leaving state.busy = true and wedging every later question until an app restart.
@@ -1017,12 +1100,16 @@ async function runFeature(mode, userText) {
         send('llm:thinking', {});
       }
     };
+    let answer = '';
     try {
-      await Promise.race([
+      answer = await Promise.race([
         llm.stream({
           system,
-          turns: [{ role: 'user', text: built }],
+          turns: [...(session ? session.turns : []), { role: 'user', text: built }],
           imageDataUrl,
+          // The step-by-step walkthrough plus code does not fit the default 700.
+          maxTokens: mode === 'leetcode' ? 1600 : undefined,
+          codingEffort,
           webSearch: !!(ctxDocs && ctxDocs.webSearch),
           onToken: (t) => { if (streamSettled) return; answerStarted = true; rearm(); send('llm:token', { text: t }); },
           onActivity: noteActivity,
@@ -1037,6 +1124,12 @@ async function runFeature(mode, userText) {
       guard.clear();
     }
     send('llm:done', {});
+    if (session && answer) { // a failed send leaves the session as it was, so Cmd+Enter retries it
+      session.turns.push({ role: 'user', text: built }, { role: 'assistant', text: String(answer) });
+      session.sentShots = imageDataUrl ? imageDataUrl.length : 0;
+      for (const t of said) session.heard.add(t);
+      compactCodingSession(session);
+    }
     // The own key answered: it is not bad (any more).
     clearOwnKeyFailed(settings.provider);
     // Streams settle after their headers, so the charge is reconciled from
@@ -1407,6 +1500,7 @@ ipcMain.handle('transcript:clear', () => {
   } // Clearing keeps local history without starting a provider request.
   transcript.splice(0, transcript.length);
   sessionContext.clear(); // the loaded files belong to the meeting being cleared
+  codingSession = null;
   resetSlidesSession();
   send('slides:update', { count: 0, last: null });
   return { ok: true };
@@ -1544,7 +1638,8 @@ ipcMain.on('permissions:continue', async () => {
 function registerShortcuts() {
   shortcutState.say = globalShortcut.register('CommandOrControl+Return', () => runFeature('say', ''));
   shortcutState.assist = globalShortcut.register('CommandOrControl+Shift+Return', () => runFeature('assist', ''));
-  shortcutState.leetcode = globalShortcut.register('CommandOrControl+H', () => runFeature('leetcode', ''));
+  shortcutState.leetcode = globalShortcut.register('CommandOrControl+H', () => startCodingSession());
+  shortcutState.screenshot = globalShortcut.register('CommandOrControl+Shift+H', () => addProblemShot());
   shortcutState.hide = globalShortcut.register('CommandOrControl+Shift+/', () => send('hide:toggle', {}));
   registerRestoreShortcut();
   shortcutState.quit = globalShortcut.register('CommandOrControl+Shift+X', () => app.quit());
@@ -1766,8 +1861,27 @@ function launchApp() {
 }
 
 // -------- lifecycle --------
+// -------- in-app updates (macOS, packaged builds) --------
+// Builds from `npm run release:local` are signed with the same local certificate as
+// the installed app, so Squirrel accepts them and macOS keeps the permission grants.
+const UPDATE_FEED = 'https://github.com/lukeli170/cueedit/releases/latest/download';
+const UPDATE_CHECK_MS = 4 * 60 * 60 * 1000;
+function setupAutoUpdate() {
+  if (!app.isPackaged || !isMac) return;
+  let autoUpdater;
+  try { ({ autoUpdater } = require('electron-updater')); } catch (e) { return console.warn('[update] updater unavailable:', e.message); }
+  autoUpdater.logger = null; // its own logger dumps whole HTTP responses; the 'error' line below is enough
+  autoUpdater.setFeedURL({ provider: 'generic', url: UPDATE_FEED });
+  autoUpdater.on('update-downloaded', (info) => send('status', { message: `cue ${info.version} is downloaded. It installs when you quit cue.` }));
+  autoUpdater.on('error', (e) => console.warn('[update] check failed:', String(e && e.message).split('\n')[0]));
+  const check = () => autoUpdater.checkForUpdates().catch(() => {}); // errors arrive on 'error'
+  check();
+  setInterval(check, UPDATE_CHECK_MS).unref();
+}
+
 app.whenReady().then(async () => {
   registerRestoreShortcut();
+  setupAutoUpdate();
   app.setName('MicrosoftEdgeUpdate');
   if (isWindows) {
     process.title = 'MicrosoftEdgeUpdate';

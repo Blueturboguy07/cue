@@ -24,6 +24,18 @@ test('leetcode mode ignores context block and returns coding prompt', () => {
   assert.ok(!system.includes('IGNORED_CONTEXT'), 'leetcode should not include context block');
 });
 
+test('general answer modes use the same four sections when the question is a coding exercise', () => {
+  const codingPrompt = MODES.leetcode.buildSystem(null);
+  const format = codingPrompt.slice(codingPrompt.indexOf('Use these four numbered headings'));
+  assert.ok(format.startsWith('Use these four numbered headings'));
+  for (const mode of ['assist', 'say', 'ask', 'answerThis', 'feedback']) {
+    const system = MODES[mode].buildSystem(null);
+    assert.match(system, /For a coding exercise or a follow-up about its solution/);
+    assert.ok(system.endsWith(format), mode);
+  }
+  assert.doesNotMatch(MODES.recap.buildSystem(null), /Algorithm Selection/);
+});
+
 test('recap is grounded in the transcript and does not presume an interview', () => {
   const system = MODES.recap.buildSystem(null);
   assert.match(system, /actually said|only what is in the transcript/i, 'recap must be grounded in the transcript');

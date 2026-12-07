@@ -254,6 +254,36 @@ test('routes DeepSeek to its OpenAI-compatible endpoint', async () => {
   assert.equal(capturedClientOptions.apiKey, 'test-key');
 });
 
+test('native DeepSeek Flash enables low reasoning for solves and disables it for quick coding follow-ups', async () => {
+  const llm = createLLM(deepseekSettings({ smart: false }));
+  const params = { system: '', turns: [{ role: 'user', text: 'question' }], maxTokens: 1600, onToken() {} };
+
+  await llm.stream({ ...params, codingEffort: 'low' });
+  assert.deepEqual(capturedCompletionRequest.thinking, { type: 'enabled' });
+  assert.equal(capturedCompletionRequest.reasoning_effort, 'low');
+  assert.equal(capturedCompletionRequest.max_tokens, 3648);
+
+  await llm.stream({ ...params, codingEffort: 'none' });
+  assert.deepEqual(capturedCompletionRequest.thinking, { type: 'disabled' });
+  assert.equal(capturedCompletionRequest.reasoning_effort, undefined);
+  assert.equal(capturedCompletionRequest.max_tokens, 1600);
+});
+
+test('OpenRouter receives its reasoning control for DeepSeek Flash coding turns', async () => {
+  const model = 'deepseek/deepseek-v4.1-flash-1017';
+  const settings = createCustomSettings({ baseUrl: 'https://openrouter.ai/api/v1', models: { custom: { fast: model } } });
+  const llm = createLLM(settings);
+  const params = { system: '', turns: [{ role: 'user', text: 'question' }], onToken() {} };
+
+  await llm.stream({ ...params, codingEffort: 'low' });
+  assert.deepEqual(capturedCompletionRequest.reasoning, { effort: 'low' });
+  await llm.stream({ ...params, codingEffort: 'none' });
+  assert.deepEqual(capturedCompletionRequest.reasoning, { enabled: false });
+  await createLLM({ ...settings, baseUrl: 'https://api.tokenrouter.com/v1' }).stream({ ...params, codingEffort: 'none' });
+  assert.equal(capturedCompletionRequest.reasoning, undefined);
+  assert.equal(capturedCompletionRequest.thinking, undefined);
+});
+
 test('reports a configuration error when the DeepSeek key is missing', () => {
   const llm = createLLM(deepseekSettings({ apiKeys: { deepseek: '' } }));
   assert.equal(llm.ready, false);

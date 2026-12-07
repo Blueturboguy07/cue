@@ -202,7 +202,7 @@ For Zoom configurations that offer **Advanced capture with window filtering**, f
 
 - **`⌘` `↵` — What should I say?** Suggests what to say next from the conversation. Works from anywhere.
 - **`⌘` `⇧` `↵` — Smart assist.** The do-the-smart-thing key. On a coding problem it solves it; in a conversation it tells you what to say. Works from anywhere.
-- **`⌘` `H` — Solve what's on screen.** Screenshots a coding problem and returns the approach, code, and time/space complexity.
+- **`⌘` `H` — Start a coding question.** Then `⌘` `⇧` `H` adds a screenshot (as many as the problem needs) and `⌘` `↵` sends. The first answer walks through clarifying questions, brute force, the key insight, code, a worked example, edge cases and complexity. Until the next `⌘` `H`, cue keeps the whole question: every later `⌘` `↵`, smart assist, typed question or feedback is a follow-up that carries every earlier question and answer, everything said since, and all the screenshots, so a follow-up that doesn't name the problem still has it. Screenshots added mid-question join it. Clearing the transcript ends the question.
 - **Start session / End session** (top bar) — start or stop **listening** to a meeting. The green dot means it's live.
 - **Type a question** in the box and press `↵` to ask about your screen or conversation.
 - **Smart** — flip it on for a smarter, more thorough model; off for fast and cheap.

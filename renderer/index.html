@@ -10,39 +10,42 @@
 <body>
   <div id="app">
     <!-- Dedicated drag handle / top bar -->
-    <div id="toolbar">
-      <div class="drag-pill" title="Drag to move window">
-        <span class="drag-dots" aria-hidden="true"></span>
-        <span class="drag-label">Drag</span>
-      </div>
-      <button class="tb-logo" id="logo-btn" title="How to use cue" aria-label="How to use cue"></button>
-      <button class="tb-settings" id="tb-settings-btn" title="Settings" aria-label="Settings"></button>
-      <div class="tb-divider"></div>
-      <button class="tb-hide" id="hide-btn" title="Collapse" aria-label="Collapse"><span class="chev"></span><span class="tb-hide-label">Collapse</span></button>
-      <div class="tb-divider"></div>
-      <button class="tb-stop" id="stop-btn" title="Start session" aria-label="Start session">
-        <span class="ic"></span><span class="tb-stop-label">Start session</span>
-      </button>
-      <div class="tb-divider"></div>
-      <button class="tb-hide" id="window-hide-btn" title="Hide window; restore with Ctrl/⌘+Shift+Space">Hide window</button>
-      <button class="tb-stop" id="pause-btn" title="Stop capture and requests; resume explicitly">Privacy pause</button>
-      <div class="tb-opacity-wrap">
-        <button class="tb-opacity" id="opacity-btn" title="Opacity" aria-label="Opacity" aria-expanded="false">
-          <span class="ic"></span>
+    <div class="toolbar-row">
+      <div id="toolbar">
+        <div class="drag-pill" title="Drag to move window">
+          <span class="drag-dots" aria-hidden="true"></span>
+          <span class="drag-label">Drag</span>
+        </div>
+        <button class="tb-logo" id="logo-btn" title="How to use cue" aria-label="How to use cue"></button>
+        <button class="tb-settings" id="tb-settings-btn" title="Settings" aria-label="Settings"></button>
+        <div class="tb-divider"></div>
+        <button class="tb-hide" id="hide-btn" title="Collapse" aria-label="Collapse"><span class="chev"></span><span class="tb-hide-label">Collapse</span></button>
+        <div class="tb-divider"></div>
+        <button class="tb-stop" id="stop-btn" title="Start session" aria-label="Start session">
+          <span class="ic"></span><span class="tb-stop-label">Start session</span>
         </button>
-        <div id="opacity-popover" class="opacity-popover hidden">
-          <div class="opacity-label">Opacity</div>
-          <div class="opacity-row">
-            <input type="range" id="tb-opacity-slider" min="20" max="100" step="1" value="100" />
-            <span id="tb-opacity-value">100%</span>
+        <div class="tb-divider"></div>
+        <button class="tb-hide" id="window-hide-btn" title="Hide window; restore with Ctrl/⌘+Shift+Space">Hide window</button>
+        <button class="tb-stop" id="pause-btn" title="Stop capture and requests; resume explicitly">Privacy pause</button>
+        <div class="tb-opacity-wrap">
+          <button class="tb-opacity" id="opacity-btn" title="Opacity" aria-label="Opacity" aria-expanded="false">
+            <span class="ic"></span>
+          </button>
+          <div id="opacity-popover" class="opacity-popover hidden">
+            <div class="opacity-label">Opacity</div>
+            <div class="opacity-row">
+              <input type="range" id="tb-opacity-slider" min="20" max="100" step="1" value="100" />
+              <span id="tb-opacity-value">100%</span>
+            </div>
           </div>
         </div>
+        <div class="tb-divider"></div>
+        <button class="tb-quit" id="quit-btn" title="Quit cue" aria-label="Quit cue"></button>
       </div>
-      <div class="tb-divider"></div>
-      <button class="tb-quit" id="quit-btn" title="Quit cue" aria-label="Quit cue"></button>
+      <div id="privacy-indicator" role="group" aria-label="Screen-share protection" aria-describedby="privacy-notice" tabindex="0">
+        <span id="privacy-notice" class="privacy-notice" role="status">Checking screen-share protection…</span>
+      </div>
     </div>
-
-    <div id="privacy-notice" class="privacy-notice" role="status">Checking screen-share protection…</div>
 
     <!-- Main assistant panel -->
     <div id="panel-wrap">

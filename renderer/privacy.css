@@ -12,4 +12,46 @@
   -webkit-app-region: no-drag;
 }
 .privacy-notice button { margin-left: 8px; cursor: pointer; }
+
+#privacy-indicator {
+  position: absolute;
+  left: calc(100% + 6px);
+  top: 50%;
+  z-index: 51;
+  transform: translateY(-50%);
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border: 1px solid var(--bd-hair);
+  border-radius: 50%;
+  background: var(--bg);
+  pointer-events: auto;
+}
+#privacy-indicator::before {
+  content: '';
+  box-sizing: border-box;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  border: 2px solid #f87171;
+}
+#privacy-indicator:is(:not([data-protection]), [data-protection='pending'])::before { border-color: #a1a1aa; }
+#privacy-indicator[data-protection='requested']::before { border-color: #4ade80; background: #4ade80; }
+#privacy-indicator:focus-visible { outline: 2px solid #9dc0ff; outline-offset: 2px; }
+#privacy-indicator .privacy-notice {
+  position: absolute;
+  top: 100%;
+  right: 0;
+  width: max-content;
+  max-width: 260px;
+  margin: 0;
+  opacity: 0;
+  pointer-events: none;
+}
+#privacy-indicator:is(:hover, :focus, [data-action-failed]) .privacy-notice {
+  opacity: 1;
+  pointer-events: auto;
+}
+
 #window-hide-btn:disabled { opacity: .5; cursor: default; }

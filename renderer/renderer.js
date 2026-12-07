@@ -1834,12 +1834,9 @@
     const prompt = window.cuePublikCard.setupPrompt(settings, publikState);
     let el = document.getElementById('setup-cta');
     if (!prompt) {
-      if (el) { el.remove(); if (!messages.children.length) showExample(); }
+      if (el) el.remove();
       return false;
     }
-    // The example conversation never sits under the prompt: it would read as
-    // if cue were already answering.
-    messages.querySelectorAll('.is-example').forEach((node) => node.remove());
     if (!el) {
       el = document.createElement('div');
       el.id = 'setup-cta';
@@ -2239,18 +2236,6 @@
     }
   }
 
-  // ---- example conversation (matches the reference screenshot) ------------
-  function showExample() {
-    clearMessages();
-    addUserBubble('What should I say?');
-    const ai = document.createElement('div');
-    ai.className = 'ai-text';
-    ai.textContent = '“A discounted cash flow model values a company by projecting future free cash flows and discounting them to present value using the weighted average cost of capital.”';
-    messages.appendChild(ai);
-    // Marked so the sign-in prompt can take its place (renderSetupCta).
-    messages.querySelectorAll('.user-bubble, .ai-text').forEach((el) => el.classList.add('is-example'));
-  }
-
   // ---- global keys -------------------------------------------------------
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape' && !scrim.classList.contains('hidden')) void closeSettings();
@@ -2272,7 +2257,7 @@
     // The window trails the cursor while dragging; going click-through then would drop the release.
     if (draggingWindow) return;
     const el = document.elementFromPoint(e.clientX, e.clientY);
-    const overUI = !!(el && el.closest && el.closest('#privacy-notice, #toolbar, #panel-wrap, #transcript-sidebar, #settings-scrim, #onboard-scrim, #consent-scrim'));
+    const overUI = !!(el && el.closest && el.closest('#privacy-indicator, #toolbar, #panel-wrap, #transcript-sidebar, #settings-scrim, #onboard-scrim, #consent-scrim'));
     setIgnore(!overUI);
   });
   setIgnore(true); // start fully click-through; hovering the panel re-enables it
@@ -2591,9 +2576,8 @@
     smartBtn.classList.toggle('on', !!settings.smart);
     contextFiles = await cue.contextList();
     renderContext();
-    // Nothing can answer yet → the "Sign in with publik" prompt instead of the
-    // example conversation.
-    if (!renderSetupCta()) showExample();
+    // Nothing can answer yet → the "Sign in with publik" prompt.
+    renderSetupCta();
     syncPlaceholder();
     updateSendButtonState(); // Initialize send button state
 

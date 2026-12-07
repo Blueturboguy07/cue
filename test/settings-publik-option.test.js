@@ -291,9 +291,9 @@ test('first run with nothing connected: the overlay names publik, not a key', ()
   assert.match(card.setupPrompt(settings, { ...BASE, available: false }).body, /API key/);
 });
 
-test('boot shows the sign-in prompt instead of the example conversation', () => {
+test('boot shows the sign-in prompt when nothing can answer yet', () => {
   const boot = rendererSrc.slice(rendererSrc.indexOf('(async function boot()'));
-  assert.match(boot, /if \(!renderSetupCta\(\)\) showExample\(\);/);
+  assert.match(boot, /renderSetupCta\(\);/);
   assert.match(rendererSrc, /cue\.on\('publik:state', \(state\) => \{ publikState = state; renderPublikBlock\(\); renderSetupCta\(\);/);
   assert.match(fnSrc('runSetupAction'), /kind === 'signin'\) await signInWithPublik\(\)/);
 });
@@ -410,11 +410,8 @@ test('D5: provisionInstall records the kind and the Retry-After wait of a refuse
   assert.match(pub.plainProblem(data.publik), /Try again in 41 minutes\./);
 });
 
-test('D7: the example conversation never sits under the sign-in prompt', () => {
-  assert.match(fnSrc('showExample'), /classList\.add\('is-example'\)/);
-  const cta = fnSrc('renderSetupCta');
-  assert.match(cta, /messages\.querySelectorAll\('\.is-example'\)\.forEach\(\(node\) => node\.remove\(\)\);/);
-  assert.match(cta, /if \(el\) \{ el\.remove\(\); if \(!messages\.children\.length\) showExample\(\); \}/);
+test('D7: no example conversation fills the empty overlay', () => {
+  assert.doesNotMatch(rendererSrc, /showExample|is-example/);
 });
 
 test('D8: right after linking with only the $0.05 starter: a neutral welcome and "Pick a plan"', () => {

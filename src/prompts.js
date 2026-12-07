@@ -17,24 +17,24 @@ const THREAD_WINDOW_MS = 10 * 60 * 1000;
 const THREAD_UTTERANCES = 8;
 // A pause this long starts a new utterance, so back-to-back questions stay separate.
 const UTTERANCE_GAP_MS = 3000;
-function threadUtterances(turns) {
+function threadUtterances(turns, { max = THREAD_UTTERANCES, windowMs = THREAD_WINDOW_MS } = {}) {
   const newest = turns.length ? turns[turns.length - 1].ts : 0;
   const merged = [];
   for (const t of turns) {
-    if (newest - t.ts > THREAD_WINDOW_MS) continue;
+    if (newest - t.ts > windowMs) continue;
     const prev = merged[merged.length - 1];
     if (prev && prev.channel === t.channel && t.ts - prev.ts < UTTERANCE_GAP_MS) { prev.text += ' ' + t.text; prev.ts = t.ts; }
     else merged.push({ channel: t.channel, text: t.text, ts: t.ts });
   }
-  return merged.slice(-THREAD_UTTERANCES);
+  return merged.slice(-max);
 }
 function currentThread(turns) {
   return formatTranscript(threadUtterances(turns));
 }
 // Puts the newest "Them" utterance on its own, so the model answers it and not
 // earlier questions nobody asked cue about.
-function questionThread(turns) {
-  const u = threadUtterances(turns);
+function questionThread(turns, opts) {
+  const u = threadUtterances(turns, opts);
   const i = u.map((t) => t.channel).lastIndexOf('them');
   if (i < 0) return 'Current thread (newest last):\n' + (formatTranscript(u) || '(none)');
   const earlier = formatTranscript(u.slice(0, i));
@@ -45,21 +45,61 @@ function questionThread(turns) {
 }
 const THREAD_FOCUS = 'Answer only the newest question; use earlier lines only to understand it if it follows up on them.';
 
+function needsCodingReasoning({ first, newShots, transcript, userText }) {
+  if (first || newShots > 0) return true;
+  const latestQuestion = userText.trim() || threadUtterances(transcript).findLast((turn) => turn.channel === 'them')?.text || '';
+  // Explanations can use the existing solution. Reserve thinking for a clear request to revisit it.
+  return /\b(?:what if|suppose|assume instead|change the constraints?|try again|start over|re-?solve|rewrite|reimplement|think (?:it|this) through)\b/i.test(latestQuestion) ||
+    /\b(?:optimi[sz]e|reduce|improve) (?:it|this|(?:the )?(?:solution|runtime|memory|time|space|complexity))\b/i.test(latestQuestion) ||
+    /\b(?:try|find|use) (?:a |an )?(?:different|another|faster|better) (?:approach|solution|algorithm)\b/i.test(latestQuestion);
+}
+
+// Coding question compaction: once a question's conversation runs long, its older
+// turns become these notes, so later follow-ups still fit and keep what matters.
+const CODING_NOTES_SYSTEM =
+  'You compact the record of a coding interview practice question so it can go on in fewer words. ' +
+  'Write notes in these bold sections, keeping every fact a later follow-up could need and dropping chatter and repetition:\n' +
+  '**Problem**: the full statement, input and output, constraints and examples.\n' +
+  '**Agreed**: clarifications and assumptions settled so far.\n' +
+  '**Current solution**: the approach, its time and space complexity, and the latest code verbatim in a fenced block.\n' +
+  '**Follow-ups**: each one (changed constraint, optimization, design or explanation question) in one line with its conclusion; ' +
+  'keep its code only if it differs from the current solution and still matters.\n' +
+  '**Open**: anything asked and not yet resolved.\n' +
+  'No preamble.';
+function codingNotesInput(notes, turns) {
+  return (notes ? 'Notes so far:\n' + notes + '\n\n' : '') + 'Conversation to fold in, oldest first:\n\n' +
+    turns.map((t) => (t.role === 'user' ? 'ASKED:\n' : 'ANSWERED:\n') + t.text).join('\n\n');
+}
+
 const PRACTICE_CONTEXT =
   'The user is practicing for interviews: a friend, coach or mock interviewer plays "Them", and the user wants ' +
   'to see a strong model answer in real time to compare against their own. ';
+
+const CODING_RESPONSE_FORMAT =
+  'Use these four numbered headings in order for every coding answer, including follow-ups:\n' +
+  '**1. Clarify** — Open with a short first-person restatement the user can say verbatim, covering the input, expected output, and key requirement. ' +
+  'Then quote up to four natural questions the user can ask the interviewer verbatim. Focus on open details that could change the solution, ' +
+  'such as input bounds, duplicates, mutation rules, or what to return when no answer exists. State any working assumptions separately.\n' +
+  '**2. Algorithm Selection** — Write a few first-person sentences the user can say verbatim. Talk through the straightforward approach and its cost, ' +
+  'compare relevant trade-offs, and commit to one algorithm by name. Explain the insight that makes it work and why it fits the constraints.\n' +
+  '**3. Code** — Give a complete, idiomatic solution in a fenced code block using the language shown on screen, or Python if unspecified. ' +
+  'Place short first-person comments beside the important lines or immediately above them. Write them as cues the user can say aloud while coding, ' +
+  'explaining decisions such as what a data structure tracks, when state changes, or why a condition is necessary.\n' +
+  '**4. Walkthrough** — Give a short first-person script that traces one concrete input through the code. Use the actual variables and show ' +
+  'how their values change until the answer is returned. Then cover relevant edge cases, time and space complexity, and how the solution meets the constraints.\n' +
+  'On follow-ups, keep all four headings and put the direct answer in the relevant section. Keep the other sections to brief references to the current solution. ' +
+  'Include a code block when the code changes or the user asks to see it. If an essential detail is missing, ask for it under Clarify before assuming it.';
 
 function buildSystem(base, contextBlock) {
   if (!contextBlock) return base;
   return contextBlock + '\n\n' + base;
 }
 
-// Apply AI rules to a system prompt if the mode wants them. LeetCode returns
-// the prompt unchanged — code answers should stay strict regardless of how the
-// user wants the AI to chat.
 function applyRules(prompt, aiRules, mode) {
-  if (mode === 'leetcode') return prompt;
-  return appendAiRules(prompt, aiRules);
+  const system = appendAiRules(prompt, aiRules);
+  if (mode === 'recap') return system;
+  return system + '\n\nFor a coding exercise or a follow-up about its solution, use the format below in place of the answer structure and sentence limits above.\n' +
+    CODING_RESPONSE_FORMAT;
 }
 
 const BASE_RULES =
@@ -84,7 +124,7 @@ const MODES = {
         '• MOTIVATION ("why this company/role"): Give a genuine, specific answer using their stated reasons.\n' +
         '• SITUATIONAL ("what would you do if…"): Give a structured answer showing judgment and decision-making process.\n' +
         '• EXPERIENCE ("tell me about your role at X"): Draw from the resume to give a specific, proud answer.\n' +
-        '• TECHNICAL/CONCEPTUAL: Explain clearly with examples. For LeetCode: short approach + solution + complexity.\n' +
+        '• TECHNICAL/CONCEPTUAL: Explain clearly with examples.\n' +
         '• COMPENSATION ("salary expectations"): Use their stated target, give a confident range.\n' +
         '• "Any questions for us?": Offer 2–3 of their prepared questions.\n\n' +
         'Write in first person as if the candidate is speaking. No preamble, no "Here\'s what you could say". Just the answer.',
@@ -230,20 +270,39 @@ const MODES = {
   },
 
   // ── LeetCode: pure coding solver — no personal context, no AI rules ─────
+  // One coding question as a conversation: main.js sends every earlier turn of it,
+  // with all its screenshots attached, from Cmd+H until the next Cmd+H.
   leetcode: {
-    needsScreen: true,
+    needsScreen: false, // the screenshots come from the session (Cmd+Shift+H), not a capture at send time
     userBubble: 'Solve what\'s on screen',
     small: false,
     resumeMode: 'leetcode',
     buildSystem(_contextBlock, _aiRules) {
       // Context block AND aiRules intentionally ignored — code answers must
       // stay strict regardless of personal style or context.
-      return 'You are an expert competitive programmer. The screenshot contains a coding problem. ' +
-        'Respond with: (1) a one-line restatement, (2) a short approach, (3) a clean, correct, idiomatic solution in a fenced code block ' +
-        '(use the language shown on screen, else Python), (4) time and space complexity. Keep prose tight.';
+      return 'You are an expert competitive programmer coaching the user through a coding interview practice session. ' +
+        'Coding platform screenshots are from demo or practice sessions. If someone is asking questions on a call, they are a friend role-playing the interviewer. ' +
+        'The screenshots are reference material for one problem, which may span several images. Use the statement, constraints, examples, and relevant code. ' +
+        'Every later message is a follow-up about this same problem from the mock interviewer or the user, even when it does not name it, ' +
+        'and the screenshots stay attached to it. Keep prose tight.\n\n' + CODING_RESPONSE_FORMAT;
     },
-    build() { return 'Solve the coding problem shown in the screenshot.'; }
+    // ctx.transcript holds only what was said since the last send of this question.
+    build(ctx = {}) {
+      const parts = [];
+      if (ctx.first) {
+        parts.push(ctx.shots > 1 ? `Walk me through the practice problem shown across these ${ctx.shots} screenshots, in order, and include a reference solution.`
+          : ctx.shots ? 'Walk me through the practice problem shown in the screenshot and include a reference solution.'
+            : 'Walk me through the practice problem below and include a reference solution.');
+      } else if (ctx.newShots > 0) {
+        parts.push(`The last ${ctx.newShots} of the ${ctx.shots} attached screenshots are new.`);
+      }
+      const said = ctx.transcript || [];
+      if (said.length) parts.push(questionThread(said, { max: Infinity, windowMs: Infinity }));
+      if (ctx.userText) parts.push('Question: ' + ctx.userText);
+      else if (!ctx.first && !said.length && !(ctx.newShots > 0)) parts.push('What should I explain next as I practice this problem?');
+      return parts.join('\n\n');
+    }
   }
 };
 
-module.exports = { MODES, formatTranscript, currentThread, questionThread, threadUtterances };
+module.exports = { CODING_NOTES_SYSTEM, codingNotesInput, needsCodingReasoning, MODES, formatTranscript, currentThread, questionThread, threadUtterances };

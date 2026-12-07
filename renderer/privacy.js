@@ -3,6 +3,7 @@
 (function () {
   const cue = window.cue;
   const notice = document.getElementById('privacy-notice');
+  const indicator = document.getElementById('privacy-indicator');
   const hide = document.getElementById('window-hide-btn');
   const pause = document.getElementById('pause-btn');
   let state = null, revision = 0;
@@ -22,6 +23,10 @@
       ? 'Screen-share protection requested; receiver visibility is unverified.'
       : 'Screen-share protection ' + (reasons[protection.reason] || 'not ready') + '. Cue may appear in captures.';
     notice.textContent = (next.paused ? (next.recoverable ? 'Privacy pause is active. Restore does not restart listening. ' : 'Privacy pause is active. Restore shortcut unavailable; Cue stays visible. ') : '') + message;
+    if (indicator) {
+      indicator.dataset.protection = protection.status || 'pending';
+      delete indicator.dataset.actionFailed;
+    }
     if (next.paused && !pause) {
       const resume = document.createElement('button');
       resume.textContent = 'Resume';
@@ -37,7 +42,10 @@
 
   async function act(operation) {
     try { await operation(); }
-    catch (_) { notice.textContent = 'This privacy action could not finish. Use Ctrl/⌘+Shift+Space to restore Cue.'; }
+    catch (_) {
+      notice.textContent = 'This privacy action could not finish. Use Ctrl/⌘+Shift+Space to restore Cue.';
+      if (indicator) indicator.dataset.actionFailed = 'true';
+    }
   }
   if (hide) hide.addEventListener('click', () => act(() => cue.hideWindow()));
   if (pause) pause.addEventListener('click', () => act(() => state?.paused ? cue.privacyResume() : cue.privacyPause()));

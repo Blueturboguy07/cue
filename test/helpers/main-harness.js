@@ -37,7 +37,7 @@ function loadMain(overrides = {}) {
     testSend: (channel, data) => events.push({ channel, data }),
   });
   vm.runInContext(source + `\nwin = { isDestroyed: () => false, webContents: { send: testSend } };\n` +
-    `globalThis.api = { state, transcript, buffers, captureController, setCapturing, runFeature, flushChannel, pollSlides, startSlideLoop, stopSlideLoop };`, context, { filename: file });
+    `globalThis.api = { state, transcript, buffers, captureController, setCapturing, runFeature, startCodingSession, addProblemShot, flushChannel, pollSlides, startSlideLoop, stopSlideLoop };`, context, { filename: file });
   return { ...context.api, events, handlers, listeners, settings, context };
 }
 

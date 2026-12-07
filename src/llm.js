@@ -1,5 +1,6 @@
 // LLM factory — OpenAI, Anthropic, Gemini, and OpenAI-compatible APIs behind one streaming interface.
 // stream({ system, turns:[{role,text}], imageDataUrl, maxTokens, onToken, signal }) -> Promise<fullText>
+// imageDataUrl is one data URL or an array of them (a problem spread over several screenshots).
 
 const { createCompatibleClientOptions } = require('./openai-compatible');
 const publik = require('./publik');
@@ -260,6 +261,8 @@ function stripDataUrl(dataUrl) {
   const m = /^data:(.+?);base64,(.*)$/s.exec(dataUrl || '');
   return m ? { mime: m[1], b64: m[2] } : null;
 }
+const imageUrls = (imageDataUrl) => [].concat(imageDataUrl || []);
+const imageParts = (imageDataUrl) => imageUrls(imageDataUrl).map(stripDataUrl).filter(Boolean);
 
 // Thinking models behind OpenAI-compatible APIs (routers, reasoning models) count
 // hidden reasoning against the cap, same as Gemini below — measured: Sonnet via
@@ -537,7 +540,7 @@ function doneWatcher() {
   return { seen, fetch: watchedFetch };
 }
 
-async function streamOpenAI({ apiKey, baseURL, model, system, turns, imageDataUrl, maxTokens, onToken, onActivity, onResponse, lengthCut, signal, watchDone }) {
+async function streamOpenAI({ apiKey, baseURL, model, system, turns, imageDataUrl, maxTokens, onToken, onActivity, onResponse, lengthCut, signal, watchDone, reasoningOptions }) {
   const OpenAI = require('openai');
   const watcher = watchDone ? doneWatcher() : null;
   const client = new OpenAI({ apiKey, ...(baseURL ? { baseURL } : {}), ...(watcher ? { fetch: watcher.fetch } : {}) });
@@ -548,7 +551,7 @@ async function streamOpenAI({ apiKey, baseURL, model, system, turns, imageDataUr
       messages.push({
         role: 'user', content: [
           { type: 'text', text: t.text },
-          { type: 'image_url', image_url: { url: imageDataUrl } }
+          ...imageUrls(imageDataUrl).map((url) => ({ type: 'image_url', image_url: { url } }))
         ]
       });
     } else {
@@ -556,7 +559,7 @@ async function streamOpenAI({ apiKey, baseURL, model, system, turns, imageDataUr
     }
   });
   const open = async (limitParam) => {
-    const pending = client.chat.completions.create({ model, messages, stream: true, [limitParam]: maxTokens }, requestOptions(signal));
+    const pending = client.chat.completions.create({ model, messages, stream: true, [limitParam]: maxTokens, ...reasoningOptions }, requestOptions(signal));
     if (typeof onResponse === 'function' && pending && typeof pending.withResponse === 'function') {
       // The gateway stamps x-publik-* headers at admission; hand the raw
       // Response to the caller so the balance line can move before settlement.
@@ -607,7 +610,7 @@ async function streamAzure({ apiKey, model, system, turns, imageDataUrl, maxToke
     if (last && imageDataUrl && t.role === 'user') {
       messages.push({ role: 'user', content: [
         { type: 'text', text: t.text },
-        { type: 'image_url', image_url: { url: imageDataUrl } }
+        ...imageUrls(imageDataUrl).map((url) => ({ type: 'image_url', image_url: { url } }))
       ] });
     } else {
       messages.push({ role: t.role, content: t.text });
@@ -645,9 +648,7 @@ async function streamAnthropic({ apiKey, baseURL, model, system, turns, imageDat
   const messages = turns.map((t, i) => {
     const last = i === turns.length - 1;
     if (last && imageDataUrl && t.role === 'user') {
-      const img = stripDataUrl(imageDataUrl);
-      const content = [];
-      if (img) content.push({ type: 'image', source: { type: 'base64', media_type: img.mime, data: img.b64 } });
+      const content = imageParts(imageDataUrl).map((img) => ({ type: 'image', source: { type: 'base64', media_type: img.mime, data: img.b64 } }));
       content.push({ type: 'text', text: t.text });
       return { role: 'user', content };
     }
@@ -697,8 +698,7 @@ async function streamGemini({ apiKey, model, system, turns, imageDataUrl, maxTok
     const last = i === turns.length - 1;
     const parts = [{ text: t.text }];
     if (last && imageDataUrl && t.role === 'user') {
-      const img = stripDataUrl(imageDataUrl);
-      if (img) parts.push({ inlineData: { mimeType: img.mime, data: img.b64 } });
+      for (const img of imageParts(imageDataUrl)) parts.push({ inlineData: { mimeType: img.mime, data: img.b64 } });
     }
     return { role: t.role === 'assistant' ? 'model' : 'user', parts };
   });
@@ -735,9 +735,9 @@ async function streamOllama({ apiKey, model, system, turns, imageDataUrl, maxTok
   turns.forEach((t, i) => {
     const last = i === turns.length - 1;
     if (last && imageDataUrl && t.role === 'user') {
-      const img = stripDataUrl(imageDataUrl);
-      if (img) {
-        messages.push({ role: 'user', content: t.text, images: [img.b64] });
+      const imgs = imageParts(imageDataUrl);
+      if (imgs.length) {
+        messages.push({ role: 'user', content: t.text, images: imgs.map((img) => img.b64) });
       } else {
         messages.push({ role: 'user', content: t.text });
       }
@@ -913,7 +913,20 @@ function createLLM(settings) {
       const visibleTokens = args.maxTokens;
       if (provider === PUBLIK_PROVIDER) args.maxTokens = publikOutputCap(visibleTokens, useModel);
       args.watchDone = provider === PUBLIK_PROVIDER;
-      if (provider === CUSTOM_PROVIDER) args.maxTokens = args.maxTokens + OPENAI_THINKING_HEADROOM[settings.smart ? 'smart' : 'fast'];
+      if (provider === CUSTOM_PROVIDER) args.maxTokens += OPENAI_THINKING_HEADROOM[tier];
+      if (params.codingEffort) {
+        const { codingEffort } = params;
+        if (provider === 'deepseek' && useModel === CURRENT_DEEPSEEK_FAST_DEFAULT) {
+          args.reasoningOptions = { thinking: { type: codingEffort === 'none' ? 'disabled' : 'enabled' } };
+          if (codingEffort !== 'none') {
+            args.reasoningOptions.reasoning_effort = codingEffort;
+            args.maxTokens += OPENAI_THINKING_HEADROOM[tier];
+          }
+        } else if (provider === CUSTOM_PROVIDER && baseURL === 'https://openrouter.ai/api/v1' &&
+          /^deepseek\/deepseek-v4\.1-flash(?:-1017)?$/.test(useModel)) {
+          args.reasoningOptions = { reasoning: codingEffort === 'none' ? { enabled: false } : { effort: codingEffort } };
+        }
+      }
       let streamed = false;
       for (const hook of ['onToken', 'onActivity', 'onResponse']) {
         if (typeof params[hook] === 'function') {
