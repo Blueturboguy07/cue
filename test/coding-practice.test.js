@@ -1,7 +1,7 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const { loadMain } = require('./helpers/main-harness');
-const { MODES } = require('../src/prompts');
+const { MODES, CODING_NOTES_SYSTEM } = require('../src/prompts');
 
 // main.js runs inside a vm context, so its arrays have a different prototype.
 const plain = (x) => JSON.parse(JSON.stringify(x));
@@ -36,12 +36,12 @@ test('Cmd+Shift+H adds screenshots without asking; Cmd+Enter sends them all in o
   assert.match(calls[0].system, /demo or practice sessions/);
   assert.match(calls[0].system, /friend role-playing the interviewer/);
   assert.deepEqual(calls[0].system.match(/\*\*\d\. [^*]+\*\*/g), [
-    '**1. Clarify**', '**2. Algorithm Selection**', '**3. Code**', '**4. Walkthrough**',
+    '**1. What to say first**', '**2. How to build it**', '**3. Code**', '**4. One dry run**',
   ]);
-  assert.match(calls[0].system, /questions the user can ask the interviewer verbatim/);
-  assert.match(calls[0].system, /commit to one algorithm by name/);
-  assert.match(calls[0].system, /first-person comments beside the important lines/);
-  assert.match(calls[0].system, /first-person script that traces one concrete input/);
+  assert.match(calls[0].system, /runnable Python/);
+  assert.match(calls[0].system, /INTERVIEWER FOLLOW-UP.*do not repeat the four headings/);
+  assert.match(calls[0].system, /The first line is the answer the user says out loud, word for word/);
+  assert.doesNotMatch(calls[0].turns[0].text, /Follow-up/);
 });
 
 test('every follow-up carries the whole question: all earlier turns, every screenshot, and what was said since', async () => {
@@ -80,7 +80,7 @@ test('coding effort follows the latest request and keeps the solution context fo
   await h.runFeature('say', '');
 
   assert.deepEqual(calls.map((call) => call.codingEffort), ['low', 'low', 'none', 'none', 'low']);
-  assert.match(calls[2].system, /On follow-ups, keep all four headings/);
+  assert.match(calls[2].turns[2].text, /Follow-up on the same problem: first line is what I say out loud/);
   assert.equal(calls[2].turns[1].text, 'PINNED: two-sum with a hash map');
   assert.deepEqual([...calls[2].imageDataUrl], [SHOT + 1]);
 });
@@ -131,7 +131,7 @@ test('a long question compacts its older turns into notes; the last two exchange
     './src/screen': { captureScreenshot: async () => SHOT, MAX_DATA_URL_BYTES: 1e6 },
     './src/llm': { createLLM: () => ({ ready: true, stream: async (p) => {
       calls.push(p);
-      return /compact/.test(p.system) ? 'NOTES: two-sum, hash map, O(n)' : 'answer ' + calls.length + ' ' + 'x'.repeat(8000);
+      return p.system === CODING_NOTES_SYSTEM ? 'NOTES: two-sum, hash map, O(n)' : 'answer ' + calls.length + ' ' + 'x'.repeat(8000);
     } }) },
   } });
   const flush = () => new Promise((r) => setImmediate(r));
@@ -139,16 +139,16 @@ test('a long question compacts its older turns into notes; the last two exchange
   await h.addProblemShot();
   await h.runFeature('say', ''); await flush(); // the solve
   await h.runFeature('ask', 'explain the hash map'); await flush();
-  assert.equal(calls.filter((c) => /compact/.test(c.system)).length, 0, 'short questions are not compacted');
+  assert.equal(calls.filter((c) => c.system === CODING_NOTES_SYSTEM).length, 0, 'short questions are not compacted');
   await h.runFeature('ask', 'why not sort first?'); await flush(); // now over the budget
 
   const compaction = calls.at(-1);
-  assert.match(compaction.system, /compact/);
+  assert.equal(compaction.system, CODING_NOTES_SYSTEM);
   assert.match(compaction.turns[0].text, /practice problem shown in the screenshot/);
   assert.doesNotMatch(compaction.turns[0].text, /why not sort first/, 'the last two exchanges are not folded in');
 
   await h.runFeature('ask', 'reduce the space to O(1)');
-  const next = calls.at(-1);
+  const next = calls.findLast((c) => c.system !== CODING_NOTES_SYSTEM); // this long answer compacts again
   assert.match(next.system, /compacted from its earlier turns:\nNOTES: two-sum, hash map, O\(n\)/);
   assert.equal(next.turns.length, 5, 'two exchanges word for word, then the new question');
   assert.match(next.turns[0].text, /explain the hash map/);

@@ -76,19 +76,23 @@ const PRACTICE_CONTEXT =
   'to see a strong model answer in real time to compare against their own. ';
 
 const CODING_RESPONSE_FORMAT =
-  'Use these four numbered headings in order for every coding answer, including follow-ups:\n' +
-  '**1. Clarify** — Open with a short first-person restatement the user can say verbatim, covering the input, expected output, and key requirement. ' +
-  'Then quote up to four natural questions the user can ask the interviewer verbatim. Focus on open details that could change the solution, ' +
-  'such as input bounds, duplicates, mutation rules, or what to return when no answer exists. State any working assumptions separately.\n' +
-  '**2. Algorithm Selection** — Write a few first-person sentences the user can say verbatim. Talk through the straightforward approach and its cost, ' +
-  'compare relevant trade-offs, and commit to one algorithm by name. Explain the insight that makes it work and why it fits the constraints.\n' +
-  '**3. Code** — Give a complete, idiomatic solution in a fenced code block using the language shown on screen, or Python if unspecified. ' +
-  'Place short first-person comments beside the important lines or immediately above them. Write them as cues the user can say aloud while coding, ' +
-  'explaining decisions such as what a data structure tracks, when state changes, or why a condition is necessary.\n' +
-  '**4. Walkthrough** — Give a short first-person script that traces one concrete input through the code. Use the actual variables and show ' +
-  'how their values change until the answer is returned. Then cover relevant edge cases, time and space complexity, and how the solution meets the constraints.\n' +
-  'On follow-ups, keep all four headings and put the direct answer in the relevant section. Keep the other sections to brief references to the current solution. ' +
-  'Include a code block when the code changes or the user asks to see it. If an essential detail is missing, ask for it under Clarify before assuming it.';
+  'Write a compact Python interview guide for someone who knows basic Python but has never seen this algorithm. ' +
+  'Give them enough to reconstruct the code and explain why it works.\n\n' +
+  'For a NEW PROBLEM, use these four numbered headings in order:\n' +
+  '**1. What to say first** — 2–4 natural sentences the user can say out loud. State the problem in one sentence, then the observation that leads to the solution. ' +
+  'Mention a simpler approach only if seeing why it fails helps find the solution.\n' +
+  '**2. How to build it** — The implementation steps in the order to type them. For each tricky step, say what state is kept, exactly when it is updated, and why that update is safe. ' +
+  'Define any unfamiliar data structure in plain English. Put an exact sentence the user can say next to each important coding decision.\n' +
+  '**3. Code** — Complete, runnable Python in a fenced code block, with the required function signature and readable variable names. Keep comments only where they explain why a step works.\n' +
+  '**4. One dry run** — One small input that exercises the trickiest part. Show which values change at the important steps, and give a sentence the user can say to explain the result. ' +
+  'End with time and space complexity, each with one reason.\n\n' +
+  'For an INTERVIEWER FOLLOW-UP about a problem already answered, do not repeat the four headings. ' +
+  'The first line is the answer the user says out loud, word for word: one or two sentences in a natural, conversational voice, the way a candidate would really reply, with no heading, label, bullet or code. ' +
+  'After a blank line, give the in-depth explanation behind it. ' +
+  'If it asks why an approach fails, give one small counterexample, the exact step where it goes wrong, and the expected answer. ' +
+  'If it changes a constraint, explain what changes in the algorithm and give the smallest code snippet that shows the change. Give the full code again only if asked.\n\n' +
+  'Leave out clarifying questions the statement already answers, repeated examples, and routine loop narration. ' +
+  'Be concise, but keep every explanation the user needs to know what to type next and to defend it if the interviewer asks "why?"';
 
 function buildSystem(base, contextBlock) {
   if (!contextBlock) return base;
@@ -293,8 +297,9 @@ const MODES = {
         parts.push(ctx.shots > 1 ? `Walk me through the practice problem shown across these ${ctx.shots} screenshots, in order, and include a reference solution.`
           : ctx.shots ? 'Walk me through the practice problem shown in the screenshot and include a reference solution.'
             : 'Walk me through the practice problem below and include a reference solution.');
-      } else if (ctx.newShots > 0) {
-        parts.push(`The last ${ctx.newShots} of the ${ctx.shots} attached screenshots are new.`);
+      } else {
+        parts.push('Follow-up on the same problem: first line is what I say out loud, then the explanation; no four headings.');
+        if (ctx.newShots > 0) parts.push(`The last ${ctx.newShots} of the ${ctx.shots} attached screenshots are new.`);
       }
       const said = ctx.transcript || [];
       if (said.length) parts.push(questionThread(said, { max: Infinity, windowMs: Infinity }));

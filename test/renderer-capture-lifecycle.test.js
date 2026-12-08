@@ -15,13 +15,13 @@ function deferred() {
 }
 
 function stream(audio = true) {
-  const track = { stopped: false, stop() { this.stopped = true; } };
+  const track = Object.assign(new EventTarget(), { stopped: false, stop() { this.stopped = true; } });
   const video = { stopped: false, stop() { this.stopped = true; } };
   return { track, video, getTracks: () => [track, video], getAudioTracks: () => audio ? [track] : [], getVideoTracks: () => [video] };
 }
 
 function harness({ platform = 'win32', enabled = true, worklet, noDisplayMedia = false, failFallback = false } = {}) {
-  const grants = { mic: [], system: [] }, contexts = [], processors = [], pcm = [], statuses = [];
+  const grants = { mic: [], system: [] }, contexts = [], processors = [], pcm = [], statuses = [], statusButtons = [];
   const mediaDevices = {};
   for (const [kind, method] of [['mic', 'getUserMedia'], ['system', 'getDisplayMedia']]) {
     mediaDevices[method] = () => { const grant = deferred(); grants[kind].push(grant); return grant.promise; };
@@ -41,13 +41,13 @@ function harness({ platform = 'win32', enabled = true, worklet, noDisplayMedia =
   }
   const sandbox = {
     navigator: { mediaDevices }, AudioContext: Context, AudioWorkletNode: Node, MediaStream: class {},
-    window: { addEventListener() {} },
+    window: { addEventListener() {} }, document: { createElement: () => new EventTarget() }, captureDesired: true,
     settings: { meetingAudio: enabled }, isMac: platform === 'darwin', isWindows: platform === 'win32',
     cue: { platform, log() {}, micPcm: (data) => pcm.push(data), systemPcm: (data) => pcm.push(data) },
-    showStatus: (text) => statuses.push(text), Int16Array,
+    showStatus: (text, button) => { statuses.push(text); statusButtons.push(button); }, Int16Array,
   };
   vm.runInNewContext(captureCode, sandbox);
-  return { ...sandbox, grants, contexts, processors, pcm, statuses };
+  return { ...sandbox, sandbox, grants, contexts, processors, pcm, statuses, statusButtons };
 }
 
 for (const platform of ['darwin', 'win32', 'linux']) {
@@ -140,6 +140,65 @@ test('Meeting audio disabled during a pending grant disposes every track', async
   await pending;
   assert.equal(input.track.stopped, true);
   assert.equal(input.video.stopped, true);
+});
+
+test('system: an ended audio track restarts capture by itself', async () => {
+  const h = harness(), input = stream();
+  const pending = h.startSystemAudio();
+  h.grants.system[0].resolve(input);
+  await pending;
+  const callback = h.processors.find((p) => p.port.onmessage).port.onmessage;
+  callback({ data: 'before' });
+  input.track.dispatchEvent(new Event('ended')); // e.g. AirPods connected
+  callback({ data: 'after' });
+  assert.deepEqual(h.pcm, ['before'], 'the dead track is let go at once');
+  assert.equal(h.contexts[0].closed, true);
+  assert.match(h.statuses.at(-1), /Reconnecting/);
+  assert.equal(h.grants.system.length, 2, 'a fresh capture is requested without a click');
+  h.grants.system[1].resolve(stream());
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.match(h.statuses.at(-1), /Meeting audio reconnected/);
+});
+
+test('system: a track that keeps ending stops auto-restarting and offers a reconnect button', async () => {
+  const h = harness();
+  const flush = () => new Promise((resolve) => setImmediate(resolve));
+  let input = stream();
+  const pending = h.startSystemAudio();
+  h.grants.system[0].resolve(input);
+  await pending;
+  for (let i = 1; i <= 3; i++) { // three restarts within a minute
+    input.track.dispatchEvent(new Event('ended'));
+    assert.equal(h.grants.system.length, i + 1);
+    h.grants.system[i].resolve(input = stream());
+    await flush();
+  }
+  input.track.dispatchEvent(new Event('ended')); // the fourth gives up
+  await flush();
+  assert.equal(h.grants.system.length, 4);
+  assert.match(h.statuses.at(-1), /Meeting audio stopped/);
+
+  const reconnect = h.statusButtons.at(-1);
+  assert.match(reconnect.textContent, /Reconnect meeting audio/);
+  reconnect.dispatchEvent(new Event('click'));
+  assert.equal(h.grants.system.length, 5);
+  h.grants.system[4].resolve(stream());
+  await flush();
+  assert.match(h.statuses.at(-1), /Meeting audio reconnected/);
+  h.stopSystemAudio();
+  reconnect.dispatchEvent(new Event('click'));
+  assert.equal(h.grants.system.length, 5, 'an old reconnect action cannot restart a stopped session');
+});
+
+test('system: a track that ends after listening stopped is not restarted', async () => {
+  const h = harness(), input = stream();
+  const pending = h.startSystemAudio();
+  h.grants.system[0].resolve(input);
+  await pending;
+  h.sandbox.captureDesired = false; // listening was turned off
+  input.track.dispatchEvent(new Event('ended'));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(h.grants.system.length, 1);
 });
 
 test('unsupported display capture does not wedge the next start', async () => {

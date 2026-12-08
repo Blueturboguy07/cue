@@ -26,6 +26,7 @@ class FakeWebSocket extends EventEmitter {
     this.emit('close', code);
   }
   open() { this.readyState = 1; this.emit('open'); }
+  terminate() { this.readyState = 3; this.emit('close', 1006); }
 }
 const wsPath = require.resolve('ws');
 require.cache[wsPath] = { id: wsPath, filename: wsPath, loaded: true, exports: FakeWebSocket };
@@ -84,4 +85,78 @@ test('Deepgram: an unexpected close while connected still reconnects', async (t)
   await new Promise((r) => setImmediate(r));
   assert.equal(sockets.length, 2, 'server-side close should open a replacement socket');
   stt.disconnect();
+});
+
+for (const [name, error, closeCode] of [
+  ['a normal server close', null, 1000],
+  ['a connection reset', new Error('read ECONNRESET'), 1006],
+]) {
+  test(`Deepgram: transcription resumes after ${name} while listening`, async (t) => {
+    enableMockTimeout(t);
+    sockets.length = 0;
+    const transcripts = [];
+    const errors = [];
+    const stt = new DeepgramStreamingSTT('key', {
+      onTranscript: (text) => transcripts.push(text),
+      onError: (err) => { errors.push(err); stt.disconnect(); },
+    });
+    t.after(() => stt.disconnect());
+    await stt.connect();
+    const initial = sockets[0];
+    initial.open();
+    const say = (socket, text) => socket.emit('message', JSON.stringify({
+      type: 'Results', speech_final: true, channel: { alternatives: [{ transcript: text }] },
+    }));
+    say(initial, 'First question.');
+    if (error) initial.emit('error', error);
+    initial.close(closeCode);
+    t.mock.timers.tick(1000);
+    const replacement = sockets[1];
+    assert.ok(replacement, 'the call is still active, so transcription needs a new socket');
+    replacement.open();
+    say(replacement, 'Next question.');
+    assert.deepEqual(transcripts, ['First question.', 'Next question.']);
+    assert.deepEqual(errors, []);
+  });
+}
+
+test('Deepgram: an authorization failure is reported without retrying a rejected key', async (t) => {
+  enableMockTimeout(t);
+  sockets.length = 0;
+  const errors = [];
+  const stt = new DeepgramStreamingSTT('key', { onError: (err) => errors.push(err) });
+  await stt.connect();
+  sockets[0].emit('error', new Error('Unexpected server response: 401'));
+  t.mock.timers.tick(20000);
+  assert.equal(sockets.length, 1);
+  assert.equal(errors.length, 1);
+  assert.equal(errors[0].status, 401);
+});
+
+test('Deepgram: a socket that stops answering while audio is sent is replaced', async (t) => {
+  try { t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] }); } catch (err) {
+    if (err.code !== 'ERR_INVALID_ARG_TYPE') throw err;
+    t.mock.timers.enable(['setTimeout', 'setInterval']);
+  }
+  let now = 0;
+  t.mock.method(Date, 'now', () => now);
+  sockets.length = 0;
+  const stt = new DeepgramStreamingSTT('key', {});
+  t.after(() => stt.disconnect());
+  await stt.connect();
+  sockets[0].open();
+  const run = (ms, socket) => { // stream audio for ms; socket, if given, keeps answering
+    for (let i = 0; i < ms / 1000; i++) {
+      now += 1000;
+      stt.sendAudio(Buffer.alloc(2));
+      if (socket) socket.emit('message', JSON.stringify({ type: 'Results', channel: { alternatives: [{ transcript: '' }] } }));
+      t.mock.timers.tick(1000);
+    }
+  };
+  run(30000, sockets[0]);
+  assert.equal(sockets.length, 1, 'a socket that keeps answering, even with empty results, stays');
+  run(18000);
+  assert.equal(sockets[0].readyState, 3, 'no reply for 15s of streamed audio: dropped');
+  t.mock.timers.tick(1000);
+  assert.equal(sockets.length, 2, 'and replaced');
 });

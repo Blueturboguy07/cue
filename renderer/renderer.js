@@ -907,6 +907,7 @@
   // ---- capture: system/meeting audio (getDisplayMedia loopback, in cue's process) ----
   let sysStream = null, sysCtx = null, sysWorklet = null, sysStarting = false;
   let sysGen = 0;
+  let sysEndedAt = []; // when the loopback track last ended, to stop auto-restarting a track that keeps dying
   async function startSystemAudio() {
     // Called both from the stop-btn click (fresh user gesture for getDisplayMedia) and from the
     // capture:state handler. getDisplayMedia is async, so `if (sysStream) return` alone loses the
@@ -936,6 +937,33 @@
           ? 'No system-audio loopback track detected. Make sure "Share audio" is checked in the screen share dialog, and that your audio device is not in exclusive mode.'
           : 'No system-audio loopback track detected. Meeting audio needs macOS 14.4+ — your screen and microphone still work.');
         return;
+      }
+      for (const track of tracks) {
+        track.addEventListener('ended', async () => {
+          if (gen !== sysGen) return;
+          stopSystemAudio();
+          cue.log('system audio: loopback track ended');
+          // macOS ends the loopback track when the output device changes (AirPods, headphones,
+          // the call app switching speakers, sleep). Start a fresh one, unless it keeps dying.
+          const now = Date.now();
+          sysEndedAt = sysEndedAt.filter((t) => now - t < 60000).concat(now);
+          if (sysEndedAt.length <= 3 && captureDesired && settings.meetingAudio === true) {
+            showStatus('Meeting audio dropped. Reconnecting…');
+            if (await startSystemAudio()) { showStatus('Meeting audio reconnected.'); return; }
+          }
+          if (!captureDesired || settings.meetingAudio !== true) return;
+          const endedGen = sysGen;
+          const reconnect = document.createElement('button');
+          reconnect.type = 'button';
+          reconnect.textContent = 'Reconnect meeting audio';
+          reconnect.addEventListener('click', async () => {
+            if (endedGen !== sysGen || !captureDesired || settings.meetingAudio !== true) return;
+            sysEndedAt = [];
+            showStatus('Reconnecting meeting audio…');
+            if (await startSystemAudio()) showStatus('Meeting audio reconnected.');
+          });
+          showStatus('Meeting audio stopped. Reconnect to hear the other speaker.', reconnect);
+        }, { once: true });
       }
       const context = sysCtx = new AudioContext({ sampleRate: 16000 });
 
@@ -968,6 +996,7 @@
         };
         sysWorklet = { _legacy: true, proc: sysProc, node: sysNode, sink };
       }
+      return true;
     } catch (err) {
       if (gen !== sysGen) return;
       stopSystemAudio();

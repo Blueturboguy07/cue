@@ -1107,8 +1107,8 @@ async function runFeature(mode, userText) {
           system,
           turns: [...(session ? session.turns : []), { role: 'user', text: built }],
           imageDataUrl,
-          // The step-by-step walkthrough plus code does not fit the default 700.
-          maxTokens: mode === 'leetcode' ? 1600 : undefined,
+          // Roomy on purpose: 1600 cut the guide off. Stays under 8192, the lowest output cap among the default models.
+          maxTokens: mode === 'leetcode' ? 8000 : undefined,
           codingEffort,
           webSearch: !!(ctxDocs && ctxDocs.webSearch),
           onToken: (t) => { if (streamSettled) return; answerStarted = true; rearm(); send('llm:token', { text: t }); },

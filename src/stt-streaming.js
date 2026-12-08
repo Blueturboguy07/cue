@@ -234,6 +234,8 @@ class OpenAIRealtimeSTT {
 // Ultra-low latency, supports interim results, speaker diarization, punctuation
 // ============================================================================
 
+const DEEPGRAM_STALL_MS = 15000;
+
 class DeepgramStreamingSTT {
   constructor(apiKey, options = {}) {
     this.apiKey = apiKey;
@@ -276,7 +278,8 @@ class DeepgramStreamingSTT {
       const url = `wss://api.deepgram.com/v1/listen?${params.toString()}`;
 
       const ws = new WebSocket(url, {
-        headers: { 'Authorization': `Token ${this.apiKey}` }
+        headers: { 'Authorization': `Token ${this.apiKey}` },
+        handshakeTimeout: 10000
       });
       this.ws = ws;
 
@@ -285,29 +288,38 @@ class DeepgramStreamingSTT {
         this.connected = true;
         this._reconnectAttempts = 0;
         this.onStatusChange('connected');
+        this._lastHeardAt = this._lastAudioAt = Date.now();
         // Keep-alive every 3 seconds to prevent timeout
         this._clearKeepAlive();
         this._keepAliveInterval = setInterval(() => {
-          if (this.ws && this.ws.readyState === 1) {
-            this.ws.send(JSON.stringify({ type: 'KeepAlive' }));
-          }
+          if (this.ws !== ws || ws.readyState !== 1) return;
+          // Deepgram answers streamed audio within seconds, even silence. A network change or
+          // sleep can leave the socket half-open with no close event, so audio sent long after
+          // its last reply means the socket is dead: drop it and let 'close' reconnect.
+          if (this._lastAudioAt - this._lastHeardAt > DEEPGRAM_STALL_MS) { ws.terminate(); return; }
+          ws.send(JSON.stringify({ type: 'KeepAlive' }));
         }, 3000);
       });
 
       ws.on('message', (data) => {
         if (this.ws !== ws) return;
+        this._lastHeardAt = Date.now();
         try {
           const msg = JSON.parse(data.toString());
           this._handleMessage(msg);
         } catch (e) { /* ignore */ }
       });
 
-      ws.on('close', (code) => {
+      ws.on('close', () => {
         if (this.ws !== ws) return;
+        this.ws = null;
         this.connected = false;
         this._clearKeepAlive();
+        this._flushCommitted();
         this.onStatusChange('disconnected');
-        if (code !== 1000 && !this._closedByUs) this._attemptReconnect();
+        // A normal server close can still interrupt an active call. disconnect()
+        // detaches its socket first, so only unexpected closes reach this point.
+        if (!this._closedByUs) this._attemptReconnect();
       });
 
       ws.on('error', (err) => {
@@ -315,7 +327,13 @@ class DeepgramStreamingSTT {
         // "WebSocket was closed before the connection was established" — that
         // is our own disconnect(), not a provider failure.
         if (this.ws !== ws || this._closedByUs) return;
-        this.onError({ provider: 'deepgram', message: err.message, status: null });
+        const status = Number(/Unexpected server response: (\d{3})/.exec(err.message)?.[1]);
+        if (status >= 400 && status < 500 && status !== 408 && status !== 429) {
+          this.disconnect();
+          this.onError({ provider: 'deepgram', message: err.message, status });
+        }
+        // ws follows transport errors with close. Let that event retry before
+        // telling main to tear down transcription for both channels.
       });
 
     } catch (e) {
@@ -365,6 +383,7 @@ class DeepgramStreamingSTT {
   sendAudio(pcmBuffer) {
     if (this.ws && this.ws.readyState === 1) {
       this.ws.send(Buffer.from(pcmBuffer));
+      this._lastAudioAt = Date.now();
     }
   }
 
