@@ -113,11 +113,15 @@ fi
 if arch -x86_64 /usr/bin/true 2>/dev/null; then
   rosetta=1
   echo "Rosetta 2 CPU (as the x86_64 slice sees it): $(arch -x86_64 /usr/sbin/sysctl -n machdep.cpu.brand_string 2>/dev/null || echo unknown)"
-  feats="$(arch -x86_64 /usr/sbin/sysctl -n machdep.cpu.features machdep.cpu.leaf7_features 2>/dev/null | tr '\n' ' ')"
-  echo "   features: $feats"
+  # Each key on its own: a key that Rosetta does not have must not stop the script.
+  for key in hw.optional.sse4_2 hw.optional.avx1_0 hw.optional.f16c hw.optional.avx2_0 hw.optional.fma; do
+    echo "   $key = $(arch -x86_64 /usr/sbin/sysctl -n "$key" 2>/dev/null || echo absent)"
+  done
+  rosetta_avx="$(arch -x86_64 /usr/sbin/sysctl -n hw.optional.avx1_0 2>/dev/null || echo 0)"
   help_ok x86_64
 else
   rosetta=0
+  rosetta_avx=0
   bad "Rosetta 2 is not available: the x86_64 slice was not run"
 fi
 
@@ -130,8 +134,8 @@ curl -fsSL --retry 3 -o "$work/model.bin" "$model_url"
 # jfk.wav of the pinned whisper.cpp version, checked by sha256.
 curl -fsSL --retry 3 -o "$work/jfk.wav" "https://raw.githubusercontent.com/ggml-org/whisper.cpp/v1.9.1/samples/jfk.wav"
 [ "$(shasum -a 256 "$work/jfk.wav" | cut -d' ' -f1)" = 59dfb9a4acb36fe2a2affc14bacbee2920ff435cb13cc314a08c13f66ba7860e ] || { bad "jfk.wav sha256 mismatch"; exit 1; }
-transcribe() { # <arch> <port>
-  local arch="$1" port="$2" pid text i norm
+transcribe() { # <arch> <port> [soft]: soft = a failure is a warning (Rosetta without AVX, not an Intel Mac)
+  local arch="$1" port="$2" soft="${3:-}" pid text i norm
   # The same arguments as src/whisper-server-session.js, on a loopback port.
   arch "-$arch" "$server" --model "$work/model.bin" --host 127.0.0.1 --port "$port" --request-path /cue-ci \
     --language en --no-timestamps --suppress-nst > "$work/server-$arch.log" 2>&1 &
@@ -151,11 +155,17 @@ transcribe() { # <arch> <port>
     echo "$arch: transcription OK"
   else
     tail -20 "$work/server-$arch.log"
-    bad "$arch: whisper-server did not transcribe jfk.wav"
+    if [ "$soft" = soft ]; then
+      echo "::warning::$arch: no transcription under this Rosetta 2, which reports no AVX. The x86_64 slice needs AVX (every Intel Mac on macOS 10.15 has it); step 3 checked its instructions."
+    else
+      bad "$arch: whisper-server did not transcribe jfk.wav"
+    fi
   fi
 }
 transcribe arm64 18731
-if [ "$rosetta" = 1 ]; then transcribe x86_64 18732; fi
+if [ "$rosetta" = 1 ]; then
+  if [ "$rosetta_avx" = 1 ]; then transcribe x86_64 18732; else transcribe x86_64 18732 soft; fi
+fi
 
 rm -rf "$work"
 if [ "$fails" -gt 0 ]; then echo "::error::$fails check(s) failed"; exit 1; fi
