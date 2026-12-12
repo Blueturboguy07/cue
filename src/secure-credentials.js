@@ -6,7 +6,12 @@ const path = require('node:path');
 const { safeStorage, app } = require('electron');
 const PROVIDERS = Object.freeze(['openai', 'gemini', 'anthropic', 'deepgram', 'groq', 'cerebras', 'minimax', 'deepseek', 'azure', 'custom']);
 function filePath() { return path.join(app.getPath('userData'), 'nexus-credentials.json'); }
-function supported() { return Boolean(safeStorage && safeStorage.isEncryptionAvailable()); }
+function supported() {
+  if (!safeStorage || !safeStorage.isEncryptionAvailable()) return false;
+  // Electron's Linux 'basic_text' backend is reversible without OS credentials.
+  if (typeof safeStorage.getSelectedStorageBackend === 'function' && safeStorage.getSelectedStorageBackend() === 'basic_text') return false;
+  return true;
+}
 function read() {
   if (!supported()) return {};
   try {
