@@ -16,9 +16,10 @@ const move = require('../src/move-to-applications');
 const share = require('../scripts/build-mac-share');
 
 function fakeElectron() {
-  const calls = { images: [], template: 0, menu: null, tooltip: null, on: {}, popped: 0, setImage: [] };
+  const calls = { images: [], template: 0, menu: null, tooltip: null, on: {}, popped: 0, setImage: [], destroyed: 0 };
   class Tray {
     constructor(image) { calls.images.push(image.file); }
+    destroy() { calls.destroyed++; }
     setToolTip(t) { calls.tooltip = t; }
     setContextMenu(m) { calls.menu = m; }
     on(ev, fn) { calls.on[ev] = fn; }
@@ -26,7 +27,11 @@ function fakeElectron() {
     setImage(image) { calls.setImage.push(image.file); }
     getBounds() { return { x: 1, y: 2, width: 3, height: 4 }; }
   }
-  const nativeImage = { createFromPath: (file) => ({ file, setTemplateImage: (on) => { if (on) calls.template++; } }) };
+  const nativeImage = {
+    createFromPath: (file) => ({ file, setTemplateImage: (on) => { if (on) calls.template++; } }),
+    createFromBitmap: (buffer, size) => ({ file: `blank ${size.width}x${size.height}` }),
+    createEmpty: () => ({ file: 'empty' }),
+  };
   const Menu = { buildFromTemplate: (items) => ({ items }) };
   return { Tray, Menu, nativeImage, calls };
 }
@@ -34,7 +39,7 @@ function fakeElectron() {
 test('D1: the tray menu is Show and Quit, the tooltip is "cue", and both items do what they say', () => {
   const e = fakeElectron();
   let shown = 0, quit = 0;
-  tray.createCueTray({ ...e, platform: 'win32', protect: true, onShow: () => shown++, onQuit: () => quit++, later: () => {} });
+  tray.createCueTray({ ...e, platform: 'win32', protect: false, onShow: () => shown++, onQuit: () => quit++, later: () => {} });
   const items = e.calls.menu.items;
   assert.deepEqual(items.map((i) => i.label || i.type), ['Show', 'separator', 'Quit']);
   items[0].click(); items[2].click();
@@ -44,21 +49,48 @@ test('D1: the tray menu is Show and Quit, the tooltip is "cue", and both items d
   assert.equal(e.calls.popped, 1);
 });
 
-test('D1 macOS: a template image of the word "cue", hidden from screen shares when the window is protected', () => {
-  for (const protect of [true, false]) {
-    const e = fakeElectron();
-    const sharing = [];
-    const later = [];
-    tray.createCueTray({ ...e, platform: 'darwin', protect, macShare: { setStatusItemSharing: (h) => { sharing.push(h); return 1; } }, onShow() {}, onQuit() {}, later: (fn) => later.push(fn) });
-    assert.equal(path.basename(e.calls.images[0]), 'cueTemplate.png');
-    assert.equal(e.calls.template, 1, 'a template image (macOS tints it)');
-    later.forEach((fn) => fn()); // the second try, a moment later
-    assert.deepEqual(sharing, protect ? [true, true] : [], `protect=${protect}`);
+test('D1 macOS: a template image of the word "cue"; while protected only when the window server confirms captures leave it out', () => {
+  // Not protected (CUE_NO_PROTECT=1): the word at once, with its tooltip, and no check.
+  const open = fakeElectron();
+  tray.createCueTray({ ...open, platform: 'darwin', protect: false, macShare: { setStatusItemSharing() { throw new Error('no'); }, statusItemsHiddenFromCapture() { throw new Error('no'); } }, onShow() {}, onQuit() {}, later: () => {} });
+  assert.equal(path.basename(open.calls.images[0]), 'cueTemplate.png');
+  assert.equal(open.calls.template, 1, 'a template image (macOS tints it)');
+  assert.equal(open.calls.tooltip, 'cue');
+  // Protected and confirmed (macOS 15 and earlier: the item is a window of cue's own): a clear image first,
+  // the word only after the window server says "out of captures"; no tooltip (a tooltip window shows in captures).
+  const ok = fakeElectron(); const sharing = []; const removed = [];
+  tray.createCueTray({ ...ok, platform: 'darwin', protect: true, macShare: { setStatusItemSharing: (h) => { sharing.push(h); return 1; }, statusItemsHiddenFromCapture: () => 1 }, onShow() {}, onQuit() {}, onRemoved: (r) => removed.push(r), later: () => {} });
+  assert.equal(ok.calls.images[0], 'blank 26x16', 'nothing to see before the check');
+  assert.equal(path.basename(ok.calls.setImage[0]), 'cueTemplate.png');
+  assert.equal(ok.calls.tooltip, null);
+  assert.deepEqual(sharing, [true, true]);
+  assert.equal(ok.calls.destroyed, 0); assert.deepEqual(removed, []);
+  // Protected, macOS 26: no status window of cue in the window list (twice, 500 ms apart): the item goes.
+  const none = fakeElectron(); const later = []; const gone = [];
+  tray.createCueTray({ ...none, platform: 'darwin', protect: true, macShare: { setStatusItemSharing: () => 1, statusItemsHiddenFromCapture: () => 0 }, onShow() {}, onQuit() {}, onRemoved: (r) => gone.push(r), later: (fn) => later.push(fn) });
+  assert.equal(none.calls.destroyed, 0, 'one more look first');
+  later.forEach((fn) => fn());
+  assert.equal(none.calls.destroyed, 1);
+  assert.match(gone[0], /outside cue/);
+  assert.deepEqual(none.calls.setImage, [], 'the word never showed');
+  // Protected, still in captures, or no cue_share.node: the item goes at once.
+  for (const macShare of [{ setStatusItemSharing: () => 1, statusItemsHiddenFromCapture: () => -1 }, null]) {
+    const e = fakeElectron(); const why = [];
+    tray.createCueTray({ ...e, platform: 'darwin', protect: true, macShare, onShow() {}, onQuit() {}, onRemoved: (r) => why.push(r), later: () => {} });
+    assert.equal(e.calls.destroyed, 1);
+    assert.equal(why.length, 1);
+    assert.deepEqual(e.calls.setImage, []);
   }
-  // No cue_share.node: no crash, the item simply shows (and the log says so).
-  const e = fakeElectron(); const log = [];
-  tray.createCueTray({ ...e, platform: 'darwin', protect: true, macShare: null, onShow() {}, onQuit() {}, log: (m) => log.push(m), later: () => {} });
-  assert.ok(log.some((m) => /cue_share\.node missing/.test(m)));
+});
+
+test('D1 Windows: no tray icon while cue is hidden from captures (the taskbar is in every capture); as built when not', () => {
+  assert.equal(tray.trayAllowed({ platform: 'win32', protect: true }), false);
+  assert.equal(tray.trayAllowed({ platform: 'win32', protect: false }), true);
+  assert.equal(tray.trayAllowed({ platform: 'linux', protect: false }), true);
+  assert.equal(tray.trayAllowed({ platform: 'darwin', protect: true }), true, 'macOS decides with the window server');
+  const e = fakeElectron();
+  assert.equal(tray.createCueTray({ ...e, platform: 'win32', protect: true, onShow() {}, onQuit() {}, later: () => {} }), null);
+  assert.deepEqual(e.calls.images, []);
 });
 
 test('D1 Windows and Linux: white on a dark taskbar or panel, black on a light one', () => {
@@ -77,12 +109,12 @@ test('D1 Windows and Linux: white on a dark taskbar or panel, black on a light o
   assert.equal(tray.linuxPanelIsDark({ desktop: 'KDE', prefersDark: true }), true);
   const onLinux = fakeElectron();
   let shown = 0;
-  tray.createCueTray({ ...onLinux, platform: 'linux', protect: true, onShow() { shown++; }, onQuit() {}, later: () => {} });
+  tray.createCueTray({ ...onLinux, platform: 'linux', protect: false, onShow() { shown++; }, onQuit() {}, later: () => {} });
   onLinux.calls.on.click();
   assert.equal(shown, 1, 'Linux: a left-click shows cue');
   assert.equal(onLinux.calls.popped, 0, 'Linux has no popUpContextMenu');
   const e = fakeElectron();
-  const t = tray.createCueTray({ ...e, platform: 'win32', protect: true, darkPanel: true, onShow() {}, onQuit() {}, later: () => {} });
+  const t = tray.createCueTray({ ...e, platform: 'win32', protect: false, darkPanel: true, onShow() {}, onQuit() {}, later: () => {} });
   t.setDarkPanel(false);
   assert.equal(path.basename(e.calls.setImage[0]), 'cue-black.png');
 });
@@ -100,7 +132,16 @@ test('D1: the glyph files are in the app (src/** is packed) at their sizes', () 
 
 test('D1 wiring: tray after the window, the window\'s protection rule, Show opens the panel, no Dock icon', () => {
   assert.match(main, /createWindow\(\);\n\s+registerShortcuts\(\);\n\s+startupChecks\(\);\n\s+createTrayOnce\(\);/);
-  assert.match(main, /protect: !process\.env\.CUE_NO_PROTECT,/);
+  assert.match(main, /protect: captureProtectionOn\(\),/);
+  // The tray's rule is the window's: never with CUE_NO_PROTECT=1, never on Linux, never where Windows cannot protect.
+  assert.match(main, /function captureProtectionOn\(\) \{\n\s+return !process\.env\.CUE_NO_PROTECT && WIN_IS_LOCAL_CONSOLE_SESSION && !isLinux && WIN_SUPPORTS_CONTENT_PROTECTION;\n\}/);
+  assert.match(main, /const shouldProtect = !process\.env\.CUE_NO_PROTECT && WIN_IS_LOCAL_CONSOLE_SESSION;/);
+  // Quit and Show stay inside cue's own (protected) window and on the keys; the welcome names both.
+  const html = readSource('renderer/index.html');
+  assert.match(html, /<button class="tb-quit" id="quit-btn" title="Quit cue" aria-label="Quit cue"><\/button>/);
+  assert.match(renderer, /To quit, click <strong>✕<\/strong> at the right end of the top bar or press ' \+ quitShortcut \+ '\. To hide or show the panel, click <strong>Hide<\/strong> \/ <strong>Show<\/strong> or press ' \+ hideShortcut \+ '\./);
+  assert.match(main, /globalShortcut\.register\('CommandOrControl\+Shift\+X', \(\) => app\.quit\(\)\)/);
+  assert.match(main, /globalShortcut\.register\('CommandOrControl\+Shift\+\/', \(\) => send\('hide:toggle', \{\}\)\)/);
   assert.match(main, /onQuit: \(\) => app\.quit\(\),/);
   assert.match(main, /function showFromTray\(\) \{[\s\S]*?win\.show\(\);\n\s+win\.focus\(\);\n\s+send\('panel:show', \{\}\);/);
   assert.match(main, /path\.join\(process\.resourcesPath \|\| '', 'cue-share', 'cue_share\.node'\)/);
@@ -111,7 +152,7 @@ test('D1 wiring: tray after the window, the window\'s protection rule, Show open
 
 test('D1 cue_share.node: one clang call per slice, both CPU types in the universal app', () => {
   const args = share.clangArgs(['arm64'], '/o/cue_share.node');
-  assert.deepEqual(args.slice(0, 7), ['-bundle', '-undefined', 'dynamic_lookup', '-fobjc-arc', '-O2', '-framework', 'AppKit']);
+  assert.deepEqual(args.slice(0, 9), ['-bundle', '-undefined', 'dynamic_lookup', '-fobjc-arc', '-O2', '-framework', 'AppKit', '-framework', 'CoreGraphics']);
   assert.ok(args.includes('-arch') && args[args.indexOf('-arch') + 1] === 'arm64');
   assert.ok(args.includes('-mmacosx-version-min=11.0'));
   assert.ok(share.clangArgs(['x64'], '/o/x').includes('-mmacosx-version-min=10.15'));
@@ -147,6 +188,14 @@ test('Move to Applications: offered once per start outside Applications; Move mo
   assert.equal(f.log.dialogs[0].cancelId, 1);
   assert.match(f.log.dialogs[0].detail, /Your sign-in stays\./);
   assert.equal(f.log.moves, 1);
+  // From App Translocation the opened copy stays (0.2.23 draft check): the box says it plainly.
+  f = fakeMac();
+  await move.offerMoveToApplications({ app: f.app, dialog: f.dialog, platform: 'darwin', env: {}, bundlePath: '/private/var/folders/ab/T/AppTranslocation/1F2E/d/cue.app' });
+  assert.match(f.log.dialogs[0].detail, /Your sign-in stays\. The copy that you opened stays in its folder\. You can move it to the Trash\.$/);
+  f = fakeMac();
+  await move.offerMoveToApplications({ app: f.app, dialog: f.dialog, platform: 'darwin', env: {}, bundlePath: '/Users/a/Desktop/cue.app' });
+  assert.doesNotMatch(f.log.dialogs[0].detail, /copy that you opened/, 'not translocated: Electron moves the copy itself');
+  assert.equal(move.isTranslocated('/Users/a/Downloads/cue.app'), false);
 
   f = fakeMac({ response: 1 });
   assert.equal(await move.offerMoveToApplications({ app: f.app, dialog: f.dialog, platform: 'darwin', env: {} }), false);
@@ -181,6 +230,33 @@ test('Move to Applications wiring: after the update check (the proof never sees 
   assert.ok(hook > -1 && offer > hook && gate > offer, 'order: update test hook, move offer, gate');
 });
 
+test('D3 check fixes: the plan line stays while the page is open, the page leaves it in view, the answer keeps its link', () => {
+  const offer = /async function offerPlanNow\([\s\S]*?\n\}/.exec(main)[0];
+  assert.match(offer, /send\('status', \{ message: PLAN_OFFER_TEXT, persist: true \}\);\n\s+const bounds = await planViewBounds\(\);/);
+  assert.match(offer, /openSignInView\(inside, \{ parent: [^}]+, modal: false, bounds \}\)/);
+  assert.match(renderer, /if \(!persist\) statusTimer = setTimeout\(hide, buttons\.length \? 30000 : 11000\);/);
+  assert.match(renderer, /showStatus\(message, action && action\.kind \? publikActionButton\(action\) : undefined, \{ persist: !!persist \}\);/);
+  assert.match(renderer, /link\.classList\.add\('answer-action'\); answerEl\.appendChild\(link\);/);
+  // src/publik-gate.js needs Electron: run the one pure function on its own.
+  const placeCtx = {};
+  vm.runInNewContext(`${/function placeClearOf\([\s\S]*?\n\}/.exec(readSource('src/publik-gate.js'))[0]}\nthis.f = placeClearOf;`, placeCtx);
+  const placeClearOf = placeCtx.f;
+  const area = { x: 0, y: 25, width: 1600, height: 875 };
+  // Room below the line: the page starts under it, the line stays in view.
+  const below = placeClearOf({ width: 480, height: 720 }, area, { x: 450, y: 330, width: 700, height: 40 });
+  assert.equal(below.y, 382); assert.ok(below.y + below.height <= 25 + 875 - 24); assert.ok(below.height >= 360);
+  // A line low on the screen: the page goes above it.
+  const above = placeClearOf({ width: 480, height: 720 }, area, { x: 450, y: 700, width: 700, height: 40 });
+  assert.ok(above.y + above.height <= 700 - 12); assert.ok(above.y >= 49);
+  // A small screen (1280 x 720): a shorter page below, never over the line.
+  const small = placeClearOf({ width: 480, height: 720 }, { x: 0, y: 25, width: 1280, height: 695 }, { x: 290, y: 330, width: 700, height: 40 });
+  assert.ok(small && small.y >= 382 && small.height >= 260);
+  assert.equal(placeClearOf({ width: 480, height: 720 }, { x: 0, y: 0, width: 800, height: 500 }, { x: 0, y: 100, width: 800, height: 300 }), null, 'no room: centred as before');
+  for (const b of [below, above, small]) for (const k of ['x', 'y', 'width', 'height']) assert.ok(Number.isInteger(b[k]), k);
+  // "Pricing page" opens publik's Pricing page (the SDK would make /pricing the embedded plan page).
+  assert.match(main, /if \(url === publik\.LINKS\.pricingPage\) return shell\.openExternal\(url\)\.catch\(\(\) => \{\}\);/);
+});
+
 test('D3: no balance opens the plan page at once, names the 7-day free trial and no amount, at most once in 10 minutes', () => {
   const text = /const PLAN_OFFER_TEXT = '([^']+)';/.exec(main)[1];
   assert.match(text, /7-day free trial/);
@@ -201,7 +277,7 @@ test('D3: no balance opens the plan page at once, names the 7-day free trial and
   // An answer's 402 also gets its hint and link back after the close (0.2.23 draft check, Windows: the link
   // was gone), and the status line shows the action as a button.
   assert.match(main, /send\('llm:error', \{ message, action \}\);\n[^\n]*\n[^\n]*\n\s*if \(action\) publikHandleErrorAction\(action, \{ restoreStatus: \{ message, action \} \}\);/);
-  assert.match(renderer, /cue\.on\('status', \(\{ message, action \}\) => \{[\s\S]{0,300}showStatus\(message, action && action\.kind \? publikActionButton\(action\) : undefined\);/);
+  assert.match(renderer, /cue\.on\('status', \(\{ message, action, persist \}\) => \{[\s\S]{0,300}showStatus\(message, action && action\.kind \? publikActionButton\(action\) : undefined, \{ persist: !!persist \}\);/);
   // Only the embedded plan page opens by itself (never the browser), and the close brings back the hint.
   const offer = /async function offerPlanNow\([\s\S]*?\n\}/.exec(main)[0];
   assert.match(offer, /insideUrlFor\(key, `\$\{PUBLIK_PAGE_ORIGIN\}\/wallet\/add`\)/);

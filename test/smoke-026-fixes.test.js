@@ -234,5 +234,5 @@ test('renderer: Settings remembers the keys it opened with, and a toast Reconnec
   // 0.2.10: the toast Reconnect takes the overlay path (claim page + link
   // poll); it says what happened only when no claim page opens.
   assert.match(rendererSrc, /if \(!\(await reconnectPublik\(\)\)\) showReconnectResult\(publikState\);/);
-  assert.match(rendererSrc, /cue\.on\('status', \(\{ message, action \}\) =>/);
+  assert.match(rendererSrc, /cue\.on\('status', \(\{ message, action, persist \}\) =>/);
 });

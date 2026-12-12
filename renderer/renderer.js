@@ -1357,12 +1357,19 @@
   cue.on('llm:done', () => { finalizeAi(); setBusy(false); });
   cue.on('llm:error', ({ message, action, secondary }) => {
     if (!aiEl) startAi(true);
+    const answerEl = aiEl;
     aiEl.dataset.raw = message; finalizeAi(); setBusy(false);
     // publik errors carry one action: the renderer's markdown emits no anchors,
     // so a link needs a real button (same pattern as the mic banner).
     if (action && action.kind === 'card') { showPublikCard(); return; }
     // A bad own key carries two: "Switch to publik" (blue) and "Fix my key".
     if (action && action.kind) showStatus(message, [publikActionButton(action), publikActionButton(secondary, true)]);
+    // The answer's words point to "the link below": the link stays right under them, in the answer itself
+    // (the notice above goes after 30 s; 0.2.23 draft check: "at the link below" with no link).
+    if (action && action.kind === 'link' && answerEl) {
+      const link = publikActionButton(action);
+      if (link) { link.classList.add('answer-action'); answerEl.appendChild(link); keepAnswerStart(); }
+    }
   });
   cue.on('transcript', ({ channel, text }) => {
     if (!text || text.trim().length < 2 || /^[?!.,;:\-…]+$/.test(text.trim())) return;
@@ -1386,7 +1393,7 @@
     }
   });
   let statusTimer = null;
-  function showStatus(message, button) {
+  function showStatus(message, button, { persist = false } = {}) {
     let el = document.getElementById('cue-status');
     if (!el) {
       el = document.createElement('div');
@@ -1415,7 +1422,8 @@
       if (document.querySelector('#panel:hover')) { statusTimer = setTimeout(hide, 1500); return; }
       el.classList.remove('show');
     };
-    statusTimer = setTimeout(hide, buttons.length ? 30000 : 11000);
+    // `persist`: the line stays until the next status replaces it (the plan page's line, while the page is open).
+    if (!persist) statusTimer = setTimeout(hide, buttons.length ? 30000 : 11000);
   }
   // A toast that asked for Reconnect, a sign-in or a switch is stale once
   // publik is selected and its key is live again (smoke test v0.2.8: the old
@@ -1432,11 +1440,11 @@
     clearTimeout(statusTimer);
     return true;
   }
-  cue.on('status', ({ message, action }) => {
+  cue.on('status', ({ message, action, persist }) => {
     cue.log('[status] ' + message);
     // A publik transcription failure carries one button (Reconnect, or a
     // publikhq.com link), the same as a failed question.
-    showStatus(message, action && action.kind ? publikActionButton(action) : undefined);
+    showStatus(message, action && action.kind ? publikActionButton(action) : undefined, { persist: !!persist });
     if (sttState !== 'disconnected') {
       const lower = message.toLowerCase();
       if (lower.includes('error') || lower.includes(' off')) setSttState('error');
@@ -2408,6 +2416,7 @@
       ];
   const assistShortcut = ctrlKeys ? '<span class="kbd">Ctrl</span><span class="kbd">⇧</span><span class="kbd">↵</span>' : '<span class="kbd">⌘</span><span class="kbd">⇧</span><span class="kbd">↵</span>';
   const sayShortcut = ctrlKeys ? '<span class="kbd">Ctrl</span> <span class="kbd">↵</span>' : '<span class="kbd">⌘</span> <span class="kbd">↵</span>';
+  const hideShortcut = ctrlKeys ? '<span class="kbd">Ctrl</span><span class="kbd">⇧</span><span class="kbd">/</span>' : '<span class="kbd">⌘</span><span class="kbd">⇧</span><span class="kbd">/</span>';
   const quitShortcut = ctrlKeys ? '<span class="kbd">Ctrl</span><span class="kbd">⇧</span><span class="kbd">X</span>' : '<span class="kbd">⌘</span><span class="kbd">⇧</span><span class="kbd">X</span>';
   // The macOS setup step (see boot). Each button says its result on itself.
   function macSetupStep() {
@@ -2465,7 +2474,7 @@
     {
       icon: '✨',
       title: 'You’re all set',
-      body: 'How to use cue:<ul><li>' + sayShortcut + ' — <strong>What should I say?</strong> from the conversation</li><li>' + assistShortcut + ' — <strong>Smart assist</strong> with whatever\'s on screen or being said</li><li>Click <strong>Start session</strong> in the top bar to start listening to a meeting</li><li>Type a question and press <span class="kbd">↵</span></li></ul>Reopen this guide anytime by clicking the <strong>help</strong> icon in the top bar. Quit with ' + quitShortcut + '.'
+      body: 'How to use cue:<ul><li>' + sayShortcut + ' — <strong>What should I say?</strong> from the conversation</li><li>' + assistShortcut + ' — <strong>Smart assist</strong> with whatever\'s on screen or being said</li><li>Click <strong>Start session</strong> in the top bar to start listening to a meeting</li><li>Type a question and press <span class="kbd">↵</span></li></ul>Reopen this guide anytime by clicking the <strong>help</strong> icon in the top bar.<br>To quit, click <strong>✕</strong> at the right end of the top bar or press ' + quitShortcut + '. To hide or show the panel, click <strong>Hide</strong> / <strong>Show</strong> or press ' + hideShortcut + '.'
     }
   ];
   // First-run disclosure (R21 §4.3): two disclosures — cost and data path —

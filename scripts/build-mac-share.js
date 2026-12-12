@@ -14,7 +14,7 @@ const FILE_NAME = 'cue_share.node';
 const SLICES = Object.freeze({ x64: { arch: 'x86_64', min: '10.15' }, arm64: { arch: 'arm64', min: '11.0' } });
 
 function clangArgs(architectures, output) {
-  const args = ['-bundle', '-undefined', 'dynamic_lookup', '-fobjc-arc', '-O2', '-framework', 'AppKit'];
+  const args = ['-bundle', '-undefined', 'dynamic_lookup', '-fobjc-arc', '-O2', '-framework', 'AppKit', '-framework', 'CoreGraphics'];
   for (const a of architectures) {
     const s = SLICES[a];
     if (!s) throw new Error(`cue_share.node: no macOS slice for the architecture "${a}".`);

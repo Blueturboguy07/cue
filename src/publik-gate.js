@@ -104,15 +104,41 @@ function fitToWorkArea(width, height, area) {
   const h = Math.max(400, Math.min(height, area.height - 2 * MARGIN));
   return { width: w, height: h, x: Math.round(area.x + (area.width - w) / 2), y: Math.round(area.y + (area.height - h) / 2) };
 }
+/**
+ * Bounds for a view of `size` in `area` that leave the rectangle `avoid` (screen coordinates) in view: below it,
+ * else above it, else beside it; a smaller height before none at all. null when nothing fits (the caller then
+ * centres the view as before). Owner D3 check (Dec 12 2026): the plan page covered cue's "balance is used up" line.
+ */
+function placeClearOf(size, area, avoid, { gap = 12, margin = 24, minWidth = 320 } = {}) {
+  if (!area || !avoid || !area.width || !area.height) return null;
+  const top = area.y + margin, bottom = area.y + area.height - margin;
+  const left = area.x + margin, right = area.x + area.width - margin;
+  const w = Math.max(minWidth, Math.min(size.width, right - left));
+  const x = Math.round(Math.min(Math.max(avoid.x + avoid.width / 2 - w / 2, left), right - w));
+  const belowTop = Math.round(avoid.y + avoid.height + gap);
+  const aboveBottom = Math.round(avoid.y - gap);
+  for (const minHeight of [360, 260]) {
+    if (bottom - belowTop >= minHeight) return { x, y: belowTop, width: w, height: Math.min(size.height, bottom - belowTop) };
+    if (aboveBottom - top >= minHeight) { const h = Math.min(size.height, aboveBottom - top); return { x, y: aboveBottom - h, width: w, height: h }; }
+    const h = Math.min(size.height, bottom - top);
+    if (h < minHeight) continue;
+    const besideRight = Math.round(avoid.x + avoid.width + gap);
+    if (right - besideRight >= minWidth) return { x: besideRight, y: top, width: Math.min(w, right - besideRight), height: h };
+    const besideLeft = Math.round(avoid.x - gap);
+    if (besideLeft - left >= minWidth) { const ww = Math.min(w, besideLeft - left); return { x: besideLeft - ww, y: top, width: ww, height: h }; }
+  }
+  return null;
+}
 function pointerWorkArea() {
   try { return screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea; } catch { return null; }
 }
 
-function openSignInView(embedUrl, { parent = null, modal = true, show = true } = {}) {
+function openSignInView(embedUrl, { parent = null, modal = true, show = true, bounds = null } = {}) {
   let outcome = "closed";
   const area = pointerWorkArea();
   const view = new BrowserWindow({
-    ...(parent ? { parent, modal } : {}), ...fitToWorkArea(480, 720, area), minWidth: 320, minHeight: 400,
+    // `bounds`: a place chosen by the caller (the plan offer keeps cue's line in view: placeClearOf).
+    ...(parent ? { parent, modal } : {}), ...fitToWorkArea(480, 720, area), ...(bounds || {}), minWidth: 320, minHeight: bounds ? Math.min(400, bounds.height) : 400,
     show: false, title: "Sign in with publik", autoHideMenuBar: true, minimizable: false, maximizable: false, fullscreenable: false,
     webPreferences: { partition: "publik-embed", contextIsolation: true, nodeIntegration: false, sandbox: true },
   });
@@ -220,4 +246,4 @@ function electronGateUI({ appName = app.getName(), width = 480, height = 380 } =
   };
 }
 
-module.exports = { electronGateUI, openSignInView, fitToWorkArea };
+module.exports = { electronGateUI, openSignInView, fitToWorkArea, placeClearOf };
