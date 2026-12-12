@@ -22,7 +22,9 @@ test('macOS: the setup step replaces the permission ask with the screen check an
   assert.match(off.body, /screen-recording indicator/);
   assert.deepEqual(JSON.parse(JSON.stringify(off.buttons.map((b) => b.label))), ['Check screen access', 'Turn Meeting audio on']);
   assert.equal(macStep({ meetingAudio: true }).buttons[1].label, 'Meeting audio is on ✓');
-  assert.match(main, /ipcMain\.handle\('screen:check'[\s\S]*?desktopCapturer\.getSources\(\{ types: \['screen'\], thumbnailSize: \{ width: 16, height: 16 \} \}\)/);
+  // The check uses the answers' own capture path (screencapture on macOS), not a desktopCapturer thumbnail:
+  // on the Intel Mac test machine the thumbnail said "No screen access yet" with access on.
+  assert.match(main, /ipcMain\.handle\('screen:check', async \(\) => \{\n  try \{\n    return \{ ok: !!\(await captureScreenshot\(\)\) \};/);
   assert.match(readSource('preload.js'), /checkScreen: \(\) => ipcRenderer\.invoke\('screen:check'\)/);
 });
 
