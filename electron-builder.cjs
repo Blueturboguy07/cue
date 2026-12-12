@@ -43,7 +43,13 @@ module.exports = {
   directories: { buildResources: "build-resources" },
   afterPack: "scripts/after-pack.js",
   mac: {
-    target: [{ target: "zip", arch: ["x64", "arm64"] }],
+    // ONE universal app (arm64 + x86_64) since blind test r2: cue-<version>-mac-universal.zip runs on
+    // every Mac, so a user cannot pick the wrong file. electron-builder packs an x64 and an arm64 app
+    // and @electron/universal merges them (lipo for each Mach-O file that differs; every other file
+    // must be identical, so scripts/after-pack.js writes an arch-neutral runtime.json). With
+    // CUE_BUNDLE_WHISPER=1, after-pack.js puts the matching whisper-server slice into each app and
+    // checks the merged one. `npm run dist:mac` still passes --x64 --arm64 for two single-arch zips.
+    target: [{ target: "zip", arch: ["universal"] }],
     category: "public.app-category.productivity",
     // With a real cert, let electron-builder discover it and apply the hardened
     // runtime (notarization is refused without it). Without one, identity:null

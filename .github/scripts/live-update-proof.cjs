@@ -122,6 +122,15 @@ function parseFeed(text) {
 }
 
 /** Downloads the release asset the way a browser does: the public URL, no token. */
+/** The mac zip of a release for this runner: the universal zip (releases after blind test r2) or, before that,
+ * the zip of this CPU (cue-<version>-mac-x64.zip / -arm64.zip). electron-updater takes the universal zip
+ * on both CPUs because its name has no "arm64". */
+function macZipOf(tag, version, arch) {
+  const names = (ghJson(['api', `repos/${REPO}/releases/tags/${tag}`]).assets || []).map((a) => a.name);
+  const universal = `cue-${version}-mac-universal.zip`;
+  return names.includes(universal) ? universal : `cue-${version}-mac-${arch}.zip`;
+}
+
 function downloadAsset(tag, name, dir) {
   const rel = ghJson(['api', `repos/${REPO}/releases/tags/${tag}`]);
   check(`release ${tag} is public (not a draft, not a prerelease)`, !rel.draft && !rel.prerelease, `${rel.html_url}`);
@@ -492,7 +501,8 @@ async function mac(o) {
 
   // 1. Download (quarantine flag on, as a browser sets it), Gatekeeper, install.
   const work = path.join(OUT, 'work');
-  const dl = downloadAsset(o['from-tag'], `cue-${from}-mac-${arch}.zip`, path.join(work, 'download'));
+  const dl = downloadAsset(o['from-tag'], macZipOf(o['from-tag'], from, arch), path.join(work, 'download'));
+  const updateZip = wantUpdate ? macZipOf(`v${o.expect}`, o.expect, arch) : null;
   const q = `0083;${Math.floor(Date.now() / 1000).toString(16)};Safari;${crypto.randomUUID().toUpperCase()}`;
   run('xattr', ['-w', 'com.apple.quarantine', q, dl.file]);
   const x = path.join(work, 'unzipped');
@@ -560,8 +570,8 @@ async function mac(o) {
     check('the app downloaded nothing', !s1.found.length && !s1.downloading.length && !s1.downloaded.length && !macPending().some((f) => /\.zip$/.test(f)) && !macStaged(), { found: s1.found, pending: macPending() });
   } else {
     check(`the app found ${o.expect} in the feed`, s1.found.some((f) => f.version === o.expect), s1.found);
-    const want = `https://github.com/${REPO}/releases/download/v${o.expect}/cue-${o.expect}-mac-${arch}.zip`;
-    check(`the app downloaded the ${arch} zip of v${o.expect} from GitHub (the URL in the signed feed)`, s1.downloading.some((u) => u.includes(want)) && s1.downloaded.some((d) => d.version === o.expect && d.file.endsWith(`cue-${o.expect}-mac-${arch}.zip`)), { downloading: s1.downloading, downloaded: s1.downloaded });
+    const want = `https://github.com/${REPO}/releases/download/v${o.expect}/${updateZip}`;
+    check(`the app downloaded ${updateZip} of v${o.expect} from GitHub (the URL in the signed feed)`, s1.downloading.some((u) => u.includes(want)) && s1.downloaded.some((d) => d.version === o.expect && d.file.endsWith(updateZip)), { downloading: s1.downloading, downloaded: s1.downloaded });
     // Squirrel.Mac writes ShipItState.plist a moment after the update folder: look for 40 s.
     let st = macStaged();
     for (let i = 0; i < 20 && !(st && st.version === o.expect && st.state); i++) { require('child_process').execSync('sleep 2'); st = macStaged(); }
@@ -584,7 +594,7 @@ async function mac(o) {
   note(`requests in the net log: ${JSON.stringify(facts.netlog1)}`);
   check(`the app asked publikhq.com for ${FEED} and ${FEED}.sig (net log)`, urls1.some((u) => u.startsWith(`${FEED_BASE}${FEED}?`) || u === `${FEED_BASE}${FEED}`) && urls1.some((u) => u.startsWith(`${FEED_BASE}${FEED}.sig`)), facts.netlog1);
   if (wantUpdate) {
-    check('the app itself requested the GitHub asset of the update (net log)', urls1.some((u) => u.includes(`/releases/download/v${o.expect}/cue-${o.expect}-mac-${arch}.zip`)), facts.netlog1);
+    check('the app itself requested the GitHub asset of the update (net log)', urls1.some((u) => u.includes(`/releases/download/v${o.expect}/${updateZip}`)), facts.netlog1);
     let v = null;
     for (let i = 0; i < 150; i++) { v = macPlist(MAC_APP, 'CFBundleShortVersionString'); if (v === o.expect) break; await sleep(2000); }
     check(`ShipIt installed ${o.expect} into ${MAC_APP} after the quit`, v === o.expect, v);

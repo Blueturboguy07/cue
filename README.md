@@ -56,8 +56,7 @@ Option A is the easiest on both platforms. Use Option B if you'd rather run from
 Go to the [**Releases**](../../releases) page, then choose your platform:
 
 - **Windows 10/11 (x64):** download **`cue-win-x64.exe`**, run it, and launch cue from the Start menu. The installer is unsigned, so Windows SmartScreen may show an **Unknown publisher** warning.
-- **macOS (Apple Silicon):** download **`cue-…-mac-arm64.zip`**, unzip it, drag **`cue.app`** into **Applications**, and open it.
-- **macOS (Intel):** download **`cue-…-mac-x64.zip`**, unzip it, drag **`cue.app`** into **Applications**, and open it.
+- **macOS (Apple silicon and Intel):** download **`cue-…-mac-universal.zip`**, unzip it, drag **`cue.app`** into **Applications**, and open it. One app runs on every Mac. (Releases up to 0.2.21 had **`cue-…-mac-arm64.zip`** for Apple silicon and **`cue-…-mac-x64.zip`** for Intel.)
 
 ### Option B — Run from source (macOS or Windows)
 

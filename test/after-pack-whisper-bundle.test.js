@@ -1,5 +1,7 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
+const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const Module = require('node:module');
 // electron-builder's Arch enum, inlined rather than imported: `builder-util` is a
@@ -19,7 +21,12 @@ const Arch = { 0: 'ia32', 1: 'x64', 2: 'armv7l', 3: 'arm64', 4: 'universal',
 // Windows/Linux fetch a checksum-verified upstream release archive over the
 // network only (no local toolchain), so they must bundle by default. macOS
 // builds from source with cmake and a source-archive checksum that is known
-// to be fragile (see whisper-runtime-manifest.js), so it stays opt-in.
+// to be fragile (see whisper-runtime-manifest.js), so it stays opt-in; the
+// release build (publik-build.yml) opts in and builds ONE universal app.
+//
+// Blind test r2 ("local transcription cannot run" on arm64 and on Intel): the
+// macOS runtime also went to <appOutDir>/resources/whisper-runtime, which is
+// OUTSIDE cue.app, so even an opted-in build had no runtime inside the app.
 
 let capturedPrepareCalls = [];
 const originalModuleLoad = Module._load;
@@ -29,6 +36,10 @@ Module._load = function loadWithPrepareWhisperStub(request, parent, isMain) {
     return {
       prepareWhisperRuntime: async (options) => {
         capturedPrepareCalls.push(options);
+        // Stand-in for the copied runtime: the per-arch cache's runtime.json names its own target.
+        await fs.promises.mkdir(options.outputDirectory, { recursive: true });
+        await fs.promises.writeFile(path.join(options.outputDirectory, 'runtime.json'),
+          JSON.stringify({ name: 'whisper.cpp', version: '1.9.1', target: `${options.platform}-${options.architecture}` }));
       }
     };
   }
@@ -43,18 +54,29 @@ test.after(() => {
   delete require.cache[require.resolve('../scripts/after-pack.js')];
 });
 
-function fakeContext(nodeName, archName) {
+const AZURE_NAMES = ['AZURE_CLIENT_ID', 'AZURE_CLIENT_SECRET', 'AZURE_TENANT_ID', 'AZURE_SIGNING_ENDPOINT', 'AZURE_SIGNING_ACCOUNT', 'AZURE_SIGNING_PROFILE'];
+let savedAzure = {};
+
+function fakeContext(nodeName, archName, appOutDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cue-after-pack-'))) {
   const archNumber = Number(Object.keys(Arch).find((key) => Arch[key] === archName));
   return {
-    packager: { platform: { nodeName } },
+    packager: { platform: { nodeName }, appInfo: { productFilename: 'cue' } },
     arch: archNumber,
-    appOutDir: path.join('fake', 'appOutDir')
+    appOutDir
   };
 }
 
 test.beforeEach(() => {
   capturedPrepareCalls = [];
   delete process.env.CUE_BUNDLE_WHISPER;
+  savedAzure = {};
+  for (const name of AZURE_NAMES) { savedAzure[name] = process.env[name]; delete process.env[name]; }
+});
+
+test.afterEach(() => {
+  for (const name of AZURE_NAMES) {
+    if (savedAzure[name] === undefined) delete process.env[name]; else process.env[name] = savedAzure[name];
+  }
 });
 
 test.after(() => {
@@ -62,10 +84,12 @@ test.after(() => {
 });
 
 test('bundles the checksum-verified archive runtime by default on win32-x64', async () => {
-  await afterPack(fakeContext('win32', 'x64'));
+  const context = fakeContext('win32', 'x64');
+  await afterPack(context);
   assert.equal(capturedPrepareCalls.length, 1);
   assert.equal(capturedPrepareCalls[0].platform, 'win32');
   assert.equal(capturedPrepareCalls[0].architecture, 'x64');
+  assert.equal(capturedPrepareCalls[0].outputDirectory, path.join(context.appOutDir, 'resources', 'whisper-runtime'));
 });
 
 test('bundles the checksum-verified archive runtime by default on linux-x64', async () => {
@@ -75,6 +99,8 @@ test('bundles the checksum-verified archive runtime by default on linux-x64', as
 
 test('does not bundle the from-source macOS runtime by default (needs cmake/Xcode)', async () => {
   await afterPack(fakeContext('darwin', 'arm64'));
+  assert.equal(capturedPrepareCalls.length, 0);
+  await afterPack(fakeContext('darwin', 'universal'));
   assert.equal(capturedPrepareCalls.length, 0);
 });
 
@@ -87,5 +113,82 @@ test('CUE_BUNDLE_WHISPER=1 still opts macOS in explicitly', async () => {
 test('CUE_BUNDLE_WHISPER=0 still opts win32 out explicitly (fast local pack)', async () => {
   process.env.CUE_BUNDLE_WHISPER = '0';
   await afterPack(fakeContext('win32', 'x64'));
+  assert.equal(capturedPrepareCalls.length, 0);
+});
+
+test('macOS: the runtime goes INSIDE cue.app (Contents/Resources), where process.resourcesPath points', async () => {
+  process.env.CUE_BUNDLE_WHISPER = '1';
+  const context = fakeContext('darwin', 'arm64');
+  await afterPack(context);
+  assert.equal(capturedPrepareCalls[0].outputDirectory,
+    path.join(context.appOutDir, 'cue.app', 'Contents', 'Resources', 'whisper-runtime'));
+});
+
+test('macOS: electron-builder\'s own getResourcesDir() wins when the packager has it', async () => {
+  process.env.CUE_BUNDLE_WHISPER = '1';
+  const context = fakeContext('darwin', 'arm64');
+  const resources = path.join(context.appOutDir, 'Some.app', 'Contents', 'Resources');
+  context.packager.getResourcesDir = (appOutDir) => {
+    assert.equal(appOutDir, context.appOutDir);
+    return resources;
+  };
+  await afterPack(context);
+  assert.equal(capturedPrepareCalls[0].outputDirectory, path.join(resources, 'whisper-runtime'));
+});
+
+test('macOS universal: the x64 and arm64 passes leave byte-identical runtime.json files (@electron/universal needs that)', async () => {
+  process.env.CUE_BUNDLE_WHISPER = '1';
+  const x64 = fakeContext('darwin', 'x64');
+  const arm64 = fakeContext('darwin', 'arm64');
+  await afterPack(x64);
+  await afterPack(arm64);
+  assert.deepEqual(capturedPrepareCalls.map((c) => c.architecture), ['x64', 'arm64']);
+  const read = (context) => fs.readFileSync(path.join(context.appOutDir, 'cue.app', 'Contents', 'Resources', 'whisper-runtime', 'runtime.json'));
+  assert.deepEqual(read(x64), read(arm64));
+  assert.equal(JSON.parse(read(x64)).target, 'darwin');
+});
+
+function universalRuntime() {
+  const context = fakeContext('darwin', 'universal');
+  const runtime = path.join(context.appOutDir, 'cue.app', 'Contents', 'Resources', 'whisper-runtime');
+  fs.mkdirSync(runtime, { recursive: true });
+  // A 64-bit fat Mach-O header is enough for the magic check; lipo is replaced in the tests below.
+  fs.writeFileSync(path.join(runtime, 'whisper-server'), Buffer.from([0xca, 0xfe, 0xba, 0xbe, 0, 0, 0, 2]));
+  fs.writeFileSync(path.join(runtime, 'libextra.dylib'), Buffer.from([0xcf, 0xfa, 0xed, 0xfe, 7, 0, 0, 1]));
+  fs.writeFileSync(path.join(runtime, 'whisper.cpp.LICENSE'), 'MIT');
+  fs.writeFileSync(path.join(runtime, 'runtime.json'), '{}');
+  return { context, runtime };
+}
+
+test('macOS universal pass: every Mach-O file of the runtime must carry arm64 and x86_64', async () => {
+  const { runtime } = universalRuntime();
+  const seen = [];
+  await afterPack.finishUniversalMacRuntime(runtime, {
+    readArchitectures: (file) => { seen.push(path.basename(file)); return ['x86_64', 'arm64']; }
+  });
+  assert.deepEqual(seen.sort(), ['libextra.dylib', 'whisper-server']);
+  const manifest = JSON.parse(fs.readFileSync(path.join(runtime, 'runtime.json'), 'utf8'));
+  assert.equal(manifest.target, 'darwin-universal');
+  assert.deepEqual(manifest.architectures, ['arm64', 'x86_64']);
+
+  await assert.rejects(
+    afterPack.finishUniversalMacRuntime(runtime, {
+      readArchitectures: (file) => (path.basename(file) === 'libextra.dylib' ? ['arm64'] : ['x86_64', 'arm64'])
+    }),
+    /libextra\.dylib in the universal app has arm64, not x86_64/
+  );
+});
+
+test('macOS universal pass: a missing whisper-server fails the build (no silent app without local Whisper)', async () => {
+  const { runtime } = universalRuntime();
+  fs.rmSync(path.join(runtime, 'whisper-server'));
+  await assert.rejects(afterPack.finishUniversalMacRuntime(runtime, { readArchitectures: () => ['arm64', 'x86_64'] }), /has no .*whisper-server/);
+});
+
+test('macOS universal pass: the hook itself never asks for a "darwin-universal" runtime target', async () => {
+  process.env.CUE_BUNDLE_WHISPER = '1';
+  const { context } = universalRuntime();
+  // The fake files are not real Mach-O, so lipo fails; the point is that getRuntimeTarget does not throw first.
+  await assert.rejects(afterPack(context), (error) => !/not packaged for darwin-universal/.test(error.message));
   assert.equal(capturedPrepareCalls.length, 0);
 });
