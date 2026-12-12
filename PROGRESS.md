@@ -12,6 +12,7 @@
 
 ## Validation status (be precise)
 - GitHub connector repository fetch/write: successful.
+- V8 JavaScript parser checks of 8 fetched changed JS files: **8 passed, 0 parsing errors** (not a substitute for Node runtime or npm tests).
 - Local git clone: **blocked** (container cannot resolve github.com).
 - `npm ci`, `npm run check:syntax`, `npm test`, `npm run pack`: **not executed locally**. No passing result claimed.
 - Real screen, microphone, system audio, OS safeStorage, and AI-provider credentials: **not tested**.
