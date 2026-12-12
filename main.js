@@ -1179,9 +1179,13 @@ async function runFeature(mode, userText) {
     // every feature actually ran with.
     console.log(`[llm] mode=${mode} transcriptTurns=${transcript.length} capturing=${state.capturing}`);
     if (def.transcriptRequired && transcript.length === 0) {
+      // Name the real button and the real cause (blind test r2b #31: the text named a "listen" button that
+      // does not exist, while the session ran and transcription had stopped for an empty balance).
       send('llm:error', { message: state.capturing
-        ? 'Nothing has been transcribed yet — say something (or let the other side talk) and try again.'
-        : 'Nothing captured yet — press the listen button first so cue can hear the conversation.' });
+        ? (sttDisabled
+          ? 'Nothing was transcribed: transcription stopped. The note at the top of cue says why.'
+          : 'Nothing has been transcribed yet — say something (or let the other side talk) and try again.')
+        : 'Nothing captured yet. Click Start session in the top bar so cue can hear the conversation, then try again.' });
       return;
     }
 

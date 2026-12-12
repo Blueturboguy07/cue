@@ -207,14 +207,14 @@
 
       <!-- Tab: Transcription -->
       <div class="s-body s-tab-pane hidden" data-pane="transcription">
-        <label class="s-label">Speech-to-text provider</label>
+        <label class="s-label">Transcription <span class="s-hint">Auto works for most people</span></label>
         <div class="s-seg s-seg-wrap" id="stt-provider-seg">
           <button data-stt-provider="auto">Auto</button>
           <button data-stt-provider="local">Local</button>
           <button data-stt-provider="openai">OpenAI</button>
           <button data-stt-provider="custom">Custom</button>
         </div>
-        <div class="s-note">Local mode keeps microphone and meeting audio on this computer. It never silently falls back to a cloud transcription provider. Custom sends audio to the Base URL and Custom key set under “Use your own API key instead” on the first tab (requires both).</div>
+        <div class="s-note">Auto uses your publik account. Local keeps your audio on this computer and never sends it anywhere. OpenAI and Custom use your own key from “Use your own API key instead” on the first tab (Custom also needs its Base URL).</div>
 
         <label class="s-label">Meeting audio <span class="s-hint">transcribe the other side of a call</span></label>
         <div class="s-seg" id="meeting-audio-seg">
@@ -225,7 +225,7 @@
 
         <div class="whisper-card">
           <div class="whisper-runtime-row">
-            <span class="s-label">whisper.cpp runtime</span>
+            <span class="s-label">Local transcription on this computer</span>
             <span id="whisper-runtime-status" class="whisper-badge">Checking…</span>
           </div>
 
@@ -256,7 +256,7 @@
             <span>CPU threads</span>
             <input id="whisper-threads" type="number" min="0" max="64" step="1" value="0" />
           </div>
-          <div class="s-note">Use 0 for whisper.cpp's default. English-only models always use English regardless of the language setting.</div>
+          <div class="s-note">Only for Local. CPU threads 0 = automatic. English-only models always use English.</div>
         </div>
 
         <div class="s-status" id="whisper-status"></div>

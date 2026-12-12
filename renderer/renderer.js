@@ -1887,7 +1887,7 @@
     if (meetingAudioNote) {
       meetingAudioNote.textContent = isMac
         ? 'macOS can only capture system audio through a screen-capture session. While this is on, the menu bar shows the screen-recording indicator and Control Center lists cue under \u201cCurrently Sharing\u201d \u2014 visible to everyone you screen-share with. Off by default; your microphone, screen capture and answers are unaffected.'
-        : 'Transcribes the other participants alongside your microphone. This platform\u2019s loopback capture shows no recording indicator.';
+        : 'cue also transcribes the other people in the call, not only your microphone. No recording indicator shows for it.';
     }
     document.querySelectorAll('#stt-provider-seg button').forEach((button) => {
       button.classList.toggle('on', button.dataset.sttProvider === (settings.sttProvider || 'auto'));
@@ -2036,10 +2036,11 @@
       const runtimeBadge = $('#whisper-runtime-status');
       runtimeBadge.classList.toggle('ready', whisperOverview.runtime.available);
       runtimeBadge.classList.toggle('error', !whisperOverview.runtime.available);
-      runtimeBadge.textContent = whisperOverview.runtime.available
-        ? `Ready · v${whisperOverview.runtime.version} · ${whisperOverview.runtime.target}`
-        : 'Not prepared';
-      runtimeBadge.title = whisperOverview.runtime.message || '';
+      // Plain words (blind test r2 #41, r2b #28): the version and the platform stay in the tooltip.
+      runtimeBadge.textContent = whisperOverview.runtime.available ? 'Ready' : 'Not in this download';
+      runtimeBadge.title = whisperOverview.runtime.available
+        ? `whisper.cpp v${whisperOverview.runtime.version} · ${whisperOverview.runtime.target}`
+        : (whisperOverview.runtime.message || '');
 
       const select = $('#whisper-model');
       select.innerHTML = '';
@@ -2055,7 +2056,7 @@
       settings.localWhisper.modelId = select.value;
       status.textContent = whisperOverview.runtime.available
         ? 'Model files are verified before they can be loaded.'
-        : whisperOverview.runtime.message;
+        : 'Local transcription is not part of this download. Auto, OpenAI and Custom work without it.';
       renderWhisperModelState();
     } catch (error) {
       status.textContent = `Could not load local model information: ${error.message}`;
