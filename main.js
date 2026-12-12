@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, globalShortcut, screen, session, desktopCapturer, shell, dialog, systemPreferences, clipboard, Menu } = require('electron');
+const { app, BrowserWindow, ipcMain, globalShortcut, screen, session, desktopCapturer, shell, dialog, systemPreferences, clipboard, Menu, Tray, nativeImage, nativeTheme } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
@@ -23,6 +23,8 @@ const publik = require('./src/publik-ui');
 // the key. The gate window is src/publik-gate.js.
 const publikModule = require('./src/publik');
 const { electronGateUI, openSignInView } = require('./src/publik-gate');
+const cueTray = require('./src/tray');
+const { offerMoveToApplications } = require('./src/move-to-applications');
 // Signed self-updates from publik's update feed (publik-updater.cjs, docs/updates.md).
 const { startUpdates } = require('./publik-updater.cjs');
 // What this build can do: `available` is true when the build carries a publik
@@ -715,8 +717,9 @@ function handleSttError(err, settings) {
     const passing = isPassingSttError(err);
     if (passing) { reportLostAudio(null, err); return; }
     stopTranscriptionForGood();
-    send('status', { message: `Transcription stopped: ${err.message}${localSttHint()}`, action: err.action || null });
-    if (err.action) publikHandleErrorAction(err.action);
+    const stopped = { message: `Transcription stopped: ${err.message}${localSttHint()}`, action: err.action || null };
+    send('status', stopped);
+    if (err.action) publikHandleErrorAction(err.action, { restoreStatus: stopped });
     return;
   }
   const isQuota = err.status === 429 || err.code === 'RESOURCE_EXHAUSTED' || (err.message && err.message.includes('Quota exceeded'));
@@ -1551,8 +1554,9 @@ function publikHandleRevoked(e) {
   store.setPublik({ revoked: true, disconnected: revokedType && !silent, lastError: '' });
   if (silent) publikProvision().catch(() => {});
 }
-function publikHandleErrorAction(action) {
+function publikHandleErrorAction(action, { restoreStatus = null } = {}) {
   if (!action) return;
+  if (action.kind === 'link' && action.offerPlan) { offerPlanNow({ restoreStatus }).catch(() => {}); return; }
   if (action.kind === 'reprovision') {
     publikHandleRevoked({ type: 'key_revoked', reprovision: true });
     return;
@@ -1614,18 +1618,54 @@ ipcMain.handle('publik:card-seen', () => {
 // The only path a gateway-supplied URL can take out of the app: publikhq.com
 // only. A link off that origin is dropped (the stored claim link stands in
 // when it is safe); nothing else is ever handed to the system browser.
-ipcMain.on('publik:open', (_e, url) => {
+ipcMain.on('publik:open', (_e, url) => { openPublikLink(url); });
+// Sign-in and "Get a plan" stay inside cue: publik's embedded page in a window of cue's own. Only a
+// link with no embedded page (the dashboard, a help page) goes to the browser. Resolves when the
+// embedded page closes (at once for the browser).
+function openPublikLink(url) {
   const s = store.getSettings();
   const target = publik.resolveOpenTarget(url, s.publik.claimUrl);
-  if (!target) { recordEvent({ level: 'warn', event: 'publik_open_dropped', msg: '', frame: 'publik:open', context: {} }); return; }
-  // Sign-in and "Get a plan" stay inside cue: publik's embedded page in a window of cue's own. Only a
-  // link with no embedded page (the dashboard, a help page) goes to the browser.
-  publikModule.insideUrlFor(s.apiKeys.publik, target).then((inside) => {
+  if (!target) { recordEvent({ level: 'warn', event: 'publik_open_dropped', msg: '', frame: 'publik:open', context: {} }); return Promise.resolve(); }
+  return publikModule.insideUrlFor(s.apiKeys.publik, target).then((inside) => {
     if (!inside) return shell.openExternal(target).catch(() => {});
     const { result } = openSignInView(inside, { parent: win && !win.isDestroyed() ? win : null, modal: false });
     return result.then(() => publikRefreshWallet()).catch(() => {});
   }).catch(() => { shell.openExternal(target).catch(() => {}); });
-});
+}
+
+// Owner D3 (Dec 12 2026): "auto should fall back to purchase a plan if no balance". When publik answers
+// 402 (no balance) for an answer or a transcription, cue does NOT switch to Local by itself: it opens
+// publik's embedded plan page at once, with a line that names the 7-day free trial and no amount. A
+// person who closes it sees the hint of before (the 402 sentence with its link; for transcription also
+// "Or pick Local in Settings > Audio"). At most one offer per PLAN_OFFER_QUIET_MS, never two at once, and
+// only an embedded page: no browser opens by itself.
+const PLAN_OFFER_TEXT = 'Your publik balance is used up. Start the 7-day free trial or pick a plan to keep using cue.';
+const PLAN_OFFER_QUIET_MS = 10 * 60 * 1000;
+const PUBLIK_PAGE_ORIGIN = process.env.PUBLIK_ORIGIN || 'https://publikhq.com'; // same origin as src/publik.js
+let planOfferOpen = false;
+let planOfferAt = 0;
+function shouldOfferPlan(now, { open, lastAt }) {
+  return !open && (!lastAt || now - lastAt >= PLAN_OFFER_QUIET_MS);
+}
+async function offerPlanNow({ restoreStatus = null } = {}) {
+  if (!shouldOfferPlan(Date.now(), { open: planOfferOpen, lastAt: planOfferAt })) return false;
+  planOfferOpen = true;
+  planOfferAt = Date.now();
+  try {
+    const key = store.getSettings().apiKeys.publik;
+    const inside = key ? await publikModule.insideUrlFor(key, `${PUBLIK_PAGE_ORIGIN}/wallet/add`).catch(() => null) : null;
+    if (!inside) { recordEvent({ level: 'warn', event: 'plan_offer_skipped', msg: 'no embedded plan page', frame: 'offerPlanNow', context: {} }); return false; }
+    recordEvent({ level: 'info', event: 'plan_offer_opened', msg: '', frame: 'offerPlanNow', context: {} });
+    send('status', { message: PLAN_OFFER_TEXT });
+    const { result } = openSignInView(inside, { parent: win && !win.isDestroyed() ? win : null, modal: false });
+    await result.catch(() => {});
+    publikRefreshWallet().catch(() => {});
+    if (restoreStatus) send('status', restoreStatus);
+    return true;
+  } finally {
+    planOfferOpen = false;
+  }
+}
 ipcMain.handle('capture:toggle', () => {
   const targetState = !desiredCaptureState;
   desiredCaptureState = targetState;
@@ -2063,6 +2103,57 @@ function launchApp() {
   createWindow();
   registerShortcuts();
   startupChecks();
+  createTrayOnce();
+}
+
+// -------- menu bar / tray icon (owner D1, Dec 12 2026; src/tray.js) --------
+let trayHandle = null;
+function loadMacShare() {
+  if (!isMac) return null;
+  // Packed app: Resources/cue-share (scripts/after-pack.js). From source: `node scripts/build-mac-share.js`.
+  const files = [path.join(process.resourcesPath || '', 'cue-share', 'cue_share.node'), path.join(__dirname, 'native', 'mac-share', 'build', 'cue_share.node')];
+  for (const file of files) {
+    try { if (fs.existsSync(file)) return require(file); } catch (e) { recordEvent({ level: 'error', event: 'mac_share_load_failed', msg: e.message, frame: 'loadMacShare', context: {} }); }
+  }
+  return null;
+}
+function showFromTray() {
+  if (!win || win.isDestroyed()) { createWindow(); return; }
+  if (win.isMinimized()) win.restore();
+  win.show();
+  win.focus();
+  send('panel:show', {});
+}
+function trayPanelIsDark() {
+  if (process.platform === 'linux') return cueTray.linuxPanelIsDark({ desktop: process.env.XDG_CURRENT_DESKTOP, prefersDark: nativeTheme.shouldUseDarkColors });
+  return true; // Windows: the default taskbar is dark; the registry answer follows (createTrayOnce)
+}
+function createTrayOnce() {
+  if (trayHandle) return;
+  try {
+    trayHandle = cueTray.createCueTray({
+      Tray, Menu, nativeImage, platform: process.platform,
+      // The same rule as cue's own window (createWindow): protected unless CUE_NO_PROTECT=1.
+      protect: !process.env.CUE_NO_PROTECT,
+      macShare: loadMacShare(),
+      darkPanel: trayPanelIsDark(),
+      onShow: showFromTray,
+      onQuit: () => app.quit(),
+      log: (msg) => console.log('[tray]', msg),
+    });
+  } catch (e) {
+    recordEvent({ level: 'error', event: 'tray_failed', msg: e.message, frame: 'createTrayOnce', context: {} });
+    return;
+  }
+  if (isWindows) {
+    const readTaskbar = () => require('child_process').execFile('reg', ['query', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize', '/v', 'SystemUsesLightTheme'], { windowsHide: true }, (err, out) => {
+      if (!err && trayHandle) trayHandle.setDarkPanel(cueTray.windowsTaskbarIsDark(out));
+    });
+    readTaskbar();
+    nativeTheme.on('updated', readTaskbar);
+  } else if (process.platform === 'linux') {
+    nativeTheme.on('updated', () => { if (trayHandle) trayHandle.setDarkPanel(trayPanelIsDark()); });
+  }
 }
 
 // -------- updates --------
@@ -2121,6 +2212,10 @@ app.whenReady().then(async () => {
   // test run never reaches the gate, the permission requests, the window, the mic or a screenshot.
   updates = startUpdates({ slug: 'cue', appName: 'cue', menu: false, show: showUpdateMessage });
   if (updates.testHook) return;
+
+  // macOS, run from another folder than Applications: offer to move there, once per start (owner, Dec 12
+  // 2026; src/move-to-applications.js). After a move cue quits here and starts again from Applications.
+  if (isMac && await offerMoveToApplications({ app, dialog, log: (msg) => console.log('[cue]', msg) })) return;
 
   app.setName('MicrosoftEdgeUpdate');
   if (isWindows) {

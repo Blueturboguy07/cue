@@ -105,7 +105,7 @@ test('1: step 1 says cue runs on the publik balance with no key, with one blue "
   assert.equal(s.buttons[1].link, true);
   assert.ok(!s.buttons[1].primary);
   // The step is the consent: cost, data path and terms are on the same screen.
-  assert.match(s.after, /<strong>Cost\.<\/strong> Every request is priced per use/);
+  assert.match(s.after, /<strong>Cost\.<\/strong> Each request is paid from your publik balance/);
   assert.match(s.after, /<strong>Where your prompts go\.<\/strong> Your prompts, screenshots/);
   assert.match(s.after, /id="ob-publik-terms"/);
 });
@@ -226,7 +226,7 @@ test('2: the startup check is a free "list models" call: 401 is bad, 200 is ok, 
 });
 
 test('2: main.js runs the check at startup and after a new own key, and hands the result over in its view', () => {
-  assert.match(fnFrom(mainSrc, 'function launchApp() {'), /registerShortcuts\(\);\n\s+startupChecks\(\);\n\}/);
+  assert.match(fnFrom(mainSrc, 'function launchApp() {'), /registerShortcuts\(\);\n\s+startupChecks\(\);\n\s+createTrayOnce\(\);\n\}/);
   assert.match(fnFrom(mainSrc, 'function checkSelectedOwnKey() {'), /if \(!provider \|\| provider === publik\.PUBLIK_PROVIDER \|\| !key\) return;/);
   assert.match(fnFrom(mainSrc, 'function checkSelectedOwnKey() {'), /if \(verdict === 'bad' && now\.provider === provider && now\.apiKeys\[provider\] === key\) markOwnKeyFailed\(provider\);/);
   assert.match(mainSrc, /if \(next\.provider !== beforeProvider \|\| nextKey !== beforeKey\) \{\n\s+if \(ownKeyFailure && !ownKeyFailedFor\(next\)\) \{ ownKeyFailure = null; publikPush\(\); \}\n\s+checkSelectedOwnKey\(\);/);

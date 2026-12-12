@@ -523,7 +523,7 @@ test('formatProviderErrorMessage: publik 402 → Error with a single link action
   assert.equal(isQuotaError(err), true, 'precondition: the generic classifier WOULD misfile this as a quota error');
   const out = formatProviderErrorMessage(err, 'publik', 'publik-fast');
   assert.ok(out instanceof Error);
-  assert.deepEqual(out.action, { kind: 'link', label: 'Link this computer & pick a plan', url: 'https://publikhq.com/claim/abc' });
+  assert.deepEqual(out.action, { kind: 'link', label: 'Link this computer & pick a plan', url: 'https://publikhq.com/claim/abc', offerPlan: true });
   // CONTRACT §12.3: the response's own message is what the banner shows.
   assert.equal(out.message, 'Not enough publik credit for this request. Check billing.');
   assert.doesNotMatch(out.message, /free-tier quota|add billing/);
@@ -559,7 +559,7 @@ test('llm.stream on publik rethrows the structured error with its action', async
     assert.equal(e.action.label, 'Add a plan or pack');
     assert.equal(e.action.url, 'https://publikhq.com/dashboard/api/add');
     // No message in the body → the local sentence that says what the link does.
-    assert.match(e.message, /^publik API balance is used up \(\$0\.00 left\)\. Add a plan or a pack at the link below, or use your own key in Settings\.$/);
+    assert.match(e.message, /^publik API balance is used up\. Start the 7-day free trial or add a plan at the link below, or use your own key in Settings\.$/);
     return true;
   });
 });

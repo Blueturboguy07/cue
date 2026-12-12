@@ -134,7 +134,7 @@ function answerCode() {
     fnFrom(rendererSrc, '  function appendToken(t) {'),
     fnFrom(rendererSrc, '  function finalizeAi() {')
   ];
-  const follow = rendererSrc.indexOf('  // ---- follow the answer');
+  const follow = rendererSrc.indexOf('  // ---- keep the start of the answer in view');
   if (follow > -1) parts.push(rendererSrc.slice(follow, rendererSrc.indexOf('\n  let busyFailsafe', follow)));
   // From the answer-block helper (and the resumed-answers handler) through the llm:* handlers.
   const start = rendererSrc.indexOf('  // A "Copy" button under each finished answer');
@@ -171,17 +171,39 @@ function boot() {
 
 const words = (n) => Array.from({ length: n }, (_, i) => `word${i} `);
 
-test('a long answer: the end stays in view while it streams and after it is done', () => {
-  const { fire, flush, hiddenBelow } = boot();
+// Owner D4 (Dec 12 2026): a live answer stays at its START while it streams; the person scrolls down by
+// themselves. (Before 0.2.23 the view followed the end of the answer.)
+const newest = (m) => m.children[m.children.length - 1];
+const startShown = (m, group) => group.offsetTop >= m.scrollTop && group.offsetTop < m.scrollTop + m.clientHeight;
+
+test('a long answer: its start stays in view while it streams and after it is done; the end waits below', () => {
+  const { fire, flush, m, hiddenBelow } = boot();
   fire('llm:start', { userBubble: 'Tell me about a time you had to meet a tight deadline.' });
   flush();
+  const group = newest(m);
   const tokens = words(400);
   for (let i = 0; i < tokens.length; i++) {
     fire('llm:token', { text: tokens[i] });
-    if (i % 10 === 9) { flush(); assert.equal(hiddenBelow(), 0, `after ${i + 1} tokens, ${hiddenBelow()}px of the answer is below the edge`); }
+    if (i % 10 === 9) {
+      flush();
+      assert.ok(startShown(m, group), `after ${i + 1} tokens the start of the answer is out of view`);
+      assert.ok(m.scrollTop <= group.offsetTop, `after ${i + 1} tokens the view went past the start of the answer`);
+    }
   }
   fire('llm:done'); flush();
-  assert.equal(hiddenBelow(), 0, `the end of the finished answer is ${hiddenBelow()}px below the edge`);
+  assert.equal(m.scrollTop, group.offsetTop, 'the first line of the finished answer is at the top');
+  assert.ok(hiddenBelow() > 0, 'the rest of a long answer waits below; the person scrolls down');
+});
+
+test('a short answer under earlier answers shows whole, its start in view', () => {
+  const { fire, flush, m, hiddenBelow } = boot();
+  fire('llm:start', { userBubble: 'One line?' });
+  flush();
+  const group = newest(m);
+  for (const t of words(20)) fire('llm:token', { text: t });
+  fire('llm:done'); flush();
+  assert.ok(startShown(m, group));
+  assert.equal(hiddenBelow(), 0, 'nothing of a short answer is hidden');
 });
 
 test('the honest message that replaces an empty answer is in view', () => {
@@ -194,60 +216,26 @@ test('the honest message that replaces an empty answer is in view', () => {
   assert.equal(hiddenBelow(), 0, `the honest message is ${hiddenBelow()}px below the edge`);
 });
 
-test('scrolling up to read stops the follow; scrolling back to the end starts it again', () => {
-  const { fire, flush, m, hiddenBelow } = boot();
-  fire('llm:start', { userBubble: 'Walk me through the system design.' });
-  flush();
-  const tokens = words(300);
-  for (const t of tokens.slice(0, 150)) fire('llm:token', { text: t });
-  flush();
-  m.fire('wheel', { deltaY: -120 });
-  m.scrollTop = m.scrollTop - 200;
-  const reading = m.scrollTop;
-  for (const t of tokens.slice(150, 200)) fire('llm:token', { text: t });
-  flush();
-  assert.equal(m.scrollTop, reading, 'the text the person reads does not move');
-  m.scrollTop = m.scrollHeight; // back to the end
-  for (const t of tokens.slice(200)) fire('llm:token', { text: t });
-  flush();
-  assert.equal(hiddenBelow(), 0, 'following again');
-});
-
-// Round 2 (verify of dcfd238): only a wheel up stopped the follow; a scrollbar
-// drag or PageUp moved the view and the next token pulled it back within
-// 50 ms. The follow now goes by position: within 40 px of the end, it
-// follows; a scroll that leaves the end by any input stops it.
-test('a scrollbar drag or PageUp (no wheel event) stops the follow; the text stays where the person put it', () => {
-  for (const how of ['scrollbar drag', 'PageUp']) {
+test('the person scrolls (down to read on, or up): cue leaves the view where they put it', () => {
+  for (const dy of [120, -200]) {
     const { fire, flush, m } = boot();
     fire('llm:start', { userBubble: 'Walk me through the system design.' });
     flush();
-    const tokens = words(300);
+    const tokens = words(400);
     for (const t of tokens.slice(0, 150)) fire('llm:token', { text: t });
     flush();
-    // No wheel event: the scroll position moves, as a drag or a key does.
-    m.scrollTop = m.scrollTop - (how === 'PageUp' ? m.clientHeight : 120);
+    m.scrollTop = m.scrollTop + dy; // a wheel, a scrollbar drag or a key: no event but the scroll itself
     const reading = m.scrollTop;
     for (const t of tokens.slice(150)) fire('llm:token', { text: t });
     flush();
     fire('llm:done'); flush();
-    assert.equal(m.scrollTop, reading, `${how}: the view was pulled back to the end`);
+    assert.equal(m.scrollTop, reading, `a scroll of ${dy}px: the view was moved again`);
   }
 });
 
-test('a small scroll that stays within 40 px of the end keeps the follow, and cue\'s own scrolls never stop it', () => {
-  const { fire, flush, m, hiddenBelow } = boot();
-  fire('llm:start', { userBubble: 'Tell me about yourself.' });
-  flush();
-  for (const t of words(120)) fire('llm:token', { text: t });
-  flush();
-  assert.equal(hiddenBelow(), 0);
-  m.scrollTop = m.scrollTop - 30; // a nudge: still at the end
-  for (const t of words(120)) fire('llm:token', { text: t });
-  flush();
-  assert.equal(hiddenBelow(), 0, 'still following after a 30 px nudge');
-  fire('llm:done'); flush();
-  assert.equal(hiddenBelow(), 0);
+test('the renderer no longer follows the end of a live answer', () => {
+  assert.doesNotMatch(rendererSrc, /followAnswer|scrollMessagesToEnd|scrollAnswerToEnd/);
+  assert.match(rendererSrc, /pinGroup = group; \/\/ the tokens keep the START of this answer in view \(owner D4\)/);
 });
 
 // Blind test r2 #10 / r2b #7: after a reopen the answers of the resumed meeting come back into the panel.
