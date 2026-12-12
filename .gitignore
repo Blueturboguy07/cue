@@ -8,6 +8,7 @@ out/
 
 # Native binaries
 native/systemaudio
+native/mac-share/build/
 
 # Logs
 *.log

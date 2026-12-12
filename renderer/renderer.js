@@ -121,7 +121,7 @@
     el.textContent = 'Thinking…';
     if (caretEl && caretEl.parentNode === aiEl) aiEl.insertBefore(el, caretEl);
     else aiEl.appendChild(el);
-    scrollAnswerToEnd();
+    keepAnswerStart();
   }
 
   function clearThinking() {
@@ -142,7 +142,7 @@
     } else {
       aiEl.appendChild(span);
     }
-    scrollAnswerToEnd();
+    keepAnswerStart();
   }
 
   function finalizeAi() {
@@ -151,43 +151,44 @@
     aiEl.innerHTML = renderMarkdown(raw);
     addCopyButton(aiEl);
     aiEl = null; caretEl = null;
-    scrollAnswerToEnd(); // the final text (or the honest message) can be taller
+    keepAnswerStart(); // the final text (or the honest message) can be taller
   }
 
-  // ---- follow the answer ---------------------------------------------------
-  // #messages is at most 50vh tall. A long answer, or the honest message that
-  // takes the place of an empty one, grows past its bottom edge (0.2.11 smoke
-  // test: the end stayed hidden). While an answer comes in, keep its end in
-  // view, but only while the view is at the end: a scroll that leaves the
-  // last FOLLOW_SLACK_PX by any means (wheel, scrollbar drag, PageUp, a
-  // trackpad) stops following, and a scroll back to the end starts it again.
-  // cue's own scrolls are told apart by the position they set. llm:start
-  // turns following on.
-  let followAnswer = false;
-  let followFrame = 0;
+  // ---- keep the start of the answer in view ----------------------------------
+  // Owner D4 (Dec 12 2026): a live answer stays at its START while it streams;
+  // the person scrolls down by themselves. #messages is at most 50vh tall. As
+  // the text comes in, the view moves down only until the first line of the
+  // new answer (its separator) is at the top of #messages, never further, so a
+  // short answer shows whole and a long one shows its start. Any scroll by the
+  // person (wheel, scrollbar drag, PageUp, a trackpad) stops this for that
+  // answer. cue's own scrolls are told apart by the position they set.
+  // llm:start turns it on for the new answer.
+  let pinGroup = null;
+  let pinFrame = 0;
   let ownScrollTop = -1;
-  const FOLLOW_SLACK_PX = 40;
-  function atAnswerEnd() {
-    return messages.scrollHeight - messages.scrollTop - messages.clientHeight <= FOLLOW_SLACK_PX;
+  function answerStartTop(group) {
+    return Math.max(0, group.offsetTop - messages.offsetTop);
   }
-  function scrollMessagesToEnd() {
-    const end = Math.max(0, messages.scrollHeight - messages.clientHeight);
-    ownScrollTop = end;
-    messages.scrollTop = end;
+  function scrollMessagesTo(top) {
+    const target = Math.max(0, Math.min(top, messages.scrollHeight - messages.clientHeight));
+    ownScrollTop = target;
+    messages.scrollTop = target;
     ownScrollTop = messages.scrollTop; // what the browser kept (it can round)
   }
-  function scrollAnswerToEnd() {
-    if (!followAnswer || followFrame) return;
+  function keepAnswerStart() {
+    if (!pinGroup || pinFrame) return;
     // One scroll per frame, after the DOM has the new text.
-    followFrame = requestAnimationFrame(() => {
-      followFrame = 0;
-      if (followAnswer) scrollMessagesToEnd();
+    pinFrame = requestAnimationFrame(() => {
+      pinFrame = 0;
+      if (!pinGroup) return;
+      const top = answerStartTop(pinGroup);
+      if (messages.scrollTop < top) scrollMessagesTo(top); // down to the answer's start, never past it
     });
   }
   messages.addEventListener('scroll', () => {
     if (Math.abs(messages.scrollTop - ownScrollTop) <= 2) return; // cue's own scroll
     ownScrollTop = -1;
-    followAnswer = atAnswerEnd();
+    pinGroup = null; // the person scrolls: cue leaves the view where they put it
   }, { passive: true });
 
   let busyFailsafe = null;
@@ -650,6 +651,8 @@
   }
   $('#hide-btn').addEventListener('click', toggleHide);
   cue.on('hide:toggle', toggleHide);
+  // The tray's Show (owner D1): open the panel if Hide had collapsed it.
+  cue.on('panel:show', () => { if ($('#panel-wrap').classList.contains('collapsed')) toggleHide(); });
 
   const OPACITY_MIN = 0.2;
   function clampOpacity(value) {
@@ -1332,16 +1335,15 @@
     aiEl.appendChild(caretEl);
     group.appendChild(aiEl);
     messages.appendChild(group);
-    followAnswer = true; // the tokens keep the end of this answer in view
+    pinGroup = group; // the tokens keep the START of this answer in view (owner D4)
     // Scroll #messages directly rather than calling sep.scrollIntoView(): that
     // scrolls *every* scrollable ancestor, and once the panel is tall enough it
     // scrolls the document too, aligning the separator to the top of the window
     // and pushing #toolbar out of view. html/body are overflow:hidden, so there
     // is no scrollbar or wheel gesture to undo it — the Stop/Hide/Quit controls
-    // just never come back. The new answer starts at the end of the area (its
-    // separator is at the top whenever the area has room), in one step: the
-    // steps of a smooth scroll would read as the person scrolling away.
-    scrollMessagesToEnd();
+    // just never come back. One step: the steps of a smooth scroll would read
+    // as the person scrolling away.
+    scrollMessagesTo(answerStartTop(group));
     setBusy(true);
   });
   cue.on('llm:thinking', () => {
@@ -1811,7 +1813,7 @@
   $('#publik-primary').addEventListener('click', () => { void onPublikPrimary(); });
   $('#publik-manage').addEventListener('click', () => { const v = window.cuePublikCard.cardView(publikState, settings.provider); if (v.manage) cue.publikOpen(v.manage.url); });
   $('#publik-add-credit').addEventListener('click', () => { const v = window.cuePublikCard.cardView(publikState, settings.provider); if (v.credit) { cue.publikOpen(v.credit.url); startLinkPoll(); } });
-  $('#publik-pricing').addEventListener('click', () => cue.publikOpen(publikState ? publikState.links.pricing : ''));
+  $('#publik-pricing').addEventListener('click', () => cue.publikOpen(publikState ? publikState.links.pricingPage : ''));
   $('#publik-disconnect').addEventListener('click', async () => { publikState = await cue.publikDisconnect(); renderPublikBlock(); renderSetupCta(); });
   cue.on('publik:state', (state) => { publikState = state; renderPublikBlock(); renderSetupCta(); maybeShowLowStarter(state); });
 
@@ -2491,12 +2493,12 @@
       icon: () => (obDialog ? '🪙' : '👋'),
       title: () => (obDialog ? c.title : 'Welcome to cue'),
       body: () => (obDialog
-        ? `${esc(c.intro)}<br><br><strong>Cost.</strong> ${esc(c.cost)}<br><br><strong>Where your prompts go.</strong> ${esc(c.dataPath)}` +
+        ? `${esc(c.intro)}<br><br><strong>Cost.</strong> ${esc(c.cost)} <a id="ob-publik-pricing">Pricing page</a><br><br><strong>Where your prompts go.</strong> ${esc(c.dataPath)}` +
           `<span class="ob-fine">${esc(c.terms)} <a id="ob-publik-terms">publik API terms</a></span>`
         : `<div class="ob-lede">${esc(live() ? 'cue runs on your publik balance. This computer is signed in.' : window.cuePublikCard.COPY.lede)}</div>` +
           `<div class="ob-sub">${esc(WELCOME_SUB)}</div>`),
       after: () => (obDialog || live() ? ''
-        : `<p><strong>Cost.</strong> ${esc(c.cost)}</p><p><strong>Where your prompts go.</strong> ${esc(c.dataPath)}</p>` +
+        : `<p><strong>Cost.</strong> ${esc(c.cost)} <a id="ob-publik-pricing">Pricing page</a></p><p><strong>Where your prompts go.</strong> ${esc(c.dataPath)}</p>` +
           `<p>${esc(c.terms)} <a id="ob-publik-terms">publik API terms</a></p>`),
       hideButtons: () => !obDialog && live(),
       error: () => (obPublikError ? `<strong>Setup did not finish.</strong> ${esc(obPublikError)}` : ''),
@@ -2601,6 +2603,8 @@
     $('#ob-after').classList.toggle('hidden', !after);
     const termsLink = $('#ob-publik-terms');
     if (termsLink) termsLink.addEventListener('click', () => cue.publikOpen(publikState.links.terms));
+    // Owner D7 (Dec 12 2026): the app names no price; this link opens publik's Pricing page.
+    for (const el of document.querySelectorAll('#ob-publik-pricing')) el.addEventListener('click', () => cue.publikOpen(publikState.links.pricingPage));
     const btns = $('#ob-buttons'); btns.innerHTML = '';
     const noButtons = typeof step.hideButtons === 'function' && step.hideButtons();
     (noButtons ? [] : step.buttons || []).forEach((b) => { const el = document.createElement('button'); el.textContent = b.label; if (b.primary) el.classList.add('ob-cta'); if (b.link) el.classList.add('ob-link'); el.addEventListener('click', b.action); btns.appendChild(el); });

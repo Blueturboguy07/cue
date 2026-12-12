@@ -105,7 +105,7 @@ test('402 insufficient_credit renders the message plus exactly one link: top_up_
   // The response's own message is rendered as-is (CONTRACT §12.3): it carries the justification.
   assert.equal(anon.message, 'Not enough publik credit for this request.');
   assert.equal(anon.fromResponse, true);
-  assert.deepEqual(anon.action, { kind: 'link', label: 'Link this computer & pick a plan', url: 'https://publikhq.com/claim/HK7F-2QWD' });
+  assert.deepEqual(anon.action, { kind: 'link', label: 'Link this computer & pick a plan', url: 'https://publikhq.com/claim/HK7F-2QWD', offerPlan: true });
   assert.equal((anon.message.match(/https?:\/\//g) || []).length, 0, 'the message carries no URL of its own');
 
   const claimed = publik.describeGatewayError({ status: 402, body: {
@@ -113,15 +113,15 @@ test('402 insufficient_credit renders the message plus exactly one link: top_up_
     top_up_url: 'https://publikhq.com/dashboard/api/add', claim_url: null, add_credit_url: 'https://publikhq.com/dashboard/api/add'
   } });
   // No message in the body → a local sentence that says what the link does, still one link.
-  assert.match(claimed.message, /^publik API balance is used up \(\$0\.00 left\)\. Add a plan or a pack at the link below, or use your own key in Settings\.$/);
+  assert.match(claimed.message, /^publik API balance is used up\. Start the 7-day free trial or add a plan at the link below, or use your own key in Settings\.$/);
   assert.equal(claimed.fromResponse, false);
-  assert.deepEqual(claimed.action, { kind: 'link', label: 'Add a plan or pack', url: 'https://publikhq.com/dashboard/api/add' });
+  assert.deepEqual(claimed.action, { kind: 'link', label: 'Add a plan or pack', url: 'https://publikhq.com/dashboard/api/add', offerPlan: true });
   // Anonymous with no message: the install holds $0.00. No amount and no free-use promise (blind test fix, Dec 12:
   // the link credit pays nothing today), so the sentence stays true whatever the link pays.
   const anonLocal = publik.describeGatewayError({ status: 402, body: { type: 'insufficient_credit', available_micros: 0, claim_state: 'anonymous', top_up_url: 'https://publikhq.com/claim/HK7F-2QWD' } });
   assert.equal(anonLocal.message, 'publik API: your balance is too low for this request. Link this computer to your publik account at the link below and pick a plan there, or use your own key in Settings.');
   assert.equal(anonLocal.fromResponse, false);
-  assert.deepEqual(anonLocal.action, { kind: 'link', label: 'Link this computer & pick a plan', url: 'https://publikhq.com/claim/HK7F-2QWD' });
+  assert.deepEqual(anonLocal.action, { kind: 'link', label: 'Link this computer & pick a plan', url: 'https://publikhq.com/claim/HK7F-2QWD', offerPlan: true });
 
   // A top_up_url on a foreign origin is dropped: the message still renders, with no link.
   const hostile = publik.describeGatewayError({ status: 402, body: { type: 'insufficient_credit', top_up_url: 'https://evil.example/x' } });

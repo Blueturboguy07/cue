@@ -264,7 +264,8 @@ test('6b: the source-text tests pass on a CRLF copy of the repo', { skip: proces
       fs.mkdirSync(path.dirname(to), { recursive: true });
       fs.writeFileSync(to, fs.readFileSync(path.join(source.root, rel), 'utf8').replace(/\r?\n/g, '\r\n'));
     };
-    const tree = (dir) => fs.readdirSync(path.join(source.root, dir)).map((f) => path.join(dir, f));
+    // Files only: src/tray holds the tray images (owner D1), which no source-text test reads.
+    const tree = (dir) => fs.readdirSync(path.join(source.root, dir)).map((f) => path.join(dir, f)).filter((rel) => fs.statSync(path.join(source.root, rel)).isFile());
     const files = ['main.js', 'preload.js', 'package.json', ...tree('src'), ...tree('renderer'),
       'test/source-text.js', 'test/empty-answers.test.js', 'test/thinking-and-captions.test.js'];
     files.forEach(toCrlf);

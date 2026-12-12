@@ -29,6 +29,7 @@ const Arch = { 0: 'ia32', 1: 'x64', 2: 'armv7l', 3: 'arm64', 4: 'universal',
 // OUTSIDE cue.app, so even an opted-in build had no runtime inside the app.
 
 let capturedPrepareCalls = [];
+let capturedShareCalls = [];
 const originalModuleLoad = Module._load;
 
 Module._load = function loadWithPrepareWhisperStub(request, parent, isMain) {
@@ -41,6 +42,14 @@ Module._load = function loadWithPrepareWhisperStub(request, parent, isMain) {
         await fs.promises.writeFile(path.join(options.outputDirectory, 'runtime.json'),
           JSON.stringify({ name: 'whisper.cpp', version: '1.9.1', target: `${options.platform}-${options.architecture}` }));
       }
+    };
+  }
+  if (request === './build-mac-share') {
+    // cue_share.node (owner D1) needs clang and lipo; its own test covers them.
+    return {
+      FILE_NAME: 'cue_share.node',
+      buildMacShare: (options) => { capturedShareCalls.push({ kind: 'build', ...options }); },
+      checkUniversalMacShare: (directory) => { capturedShareCalls.push({ kind: 'check', directory }); }
     };
   }
   return originalModuleLoad.call(this, request, parent, isMain);
@@ -68,6 +77,7 @@ function fakeContext(nodeName, archName, appOutDir = fs.mkdtempSync(path.join(os
 
 test.beforeEach(() => {
   capturedPrepareCalls = [];
+  capturedShareCalls = [];
   delete process.env.CUE_BUNDLE_WHISPER;
   savedAzure = {};
   for (const name of AZURE_NAMES) { savedAzure[name] = process.env[name]; delete process.env[name]; }
@@ -211,4 +221,17 @@ test('Windows: without the Azure variables the after-pack hook signs nothing (th
   const context = fakeContext('win32', 'x64');
   await afterPack(context); // signing would try to run trusted-signing-cli and throw
   assert.equal(capturedPrepareCalls.length, 1);
+});
+
+test('macOS: every pack builds cue_share.node for its own CPU; the universal pass checks both (owner D1)', async () => {
+  const arm64 = fakeContext('darwin', 'arm64');
+  await afterPack(arm64);
+  await afterPack(fakeContext('darwin', 'x64'));
+  const universal = fakeContext('darwin', 'universal');
+  await afterPack(universal);
+  await afterPack(fakeContext('win32', 'x64'));
+  await afterPack(fakeContext('linux', 'x64'));
+  assert.deepEqual(capturedShareCalls.map((c) => c.kind === 'build' ? `build ${c.architectures.join(',')}` : 'check'), ['build arm64', 'build x64', 'check']);
+  assert.equal(capturedShareCalls[0].outputDirectory, path.join(arm64.appOutDir, 'cue.app', 'Contents', 'Resources', 'cue-share'));
+  assert.equal(capturedShareCalls[2].directory, path.join(universal.appOutDir, 'cue.app', 'Contents', 'Resources', 'cue-share'));
 });

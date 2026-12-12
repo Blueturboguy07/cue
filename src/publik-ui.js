@@ -17,6 +17,8 @@ const DEFAULT_MODELS = { fast: 'publik-fast', smart: 'publik-balanced' };
 const TIER_NAMES = ['publik-fast', 'publik-balanced', 'publik-smart'];
 const LINKS = {
   pricing: 'https://publikhq.com/developers#plans',
+  // publik's Pricing page: the app itself names no price and no amount (owner D7, Dec 12 2026).
+  pricingPage: 'https://publikhq.com/pricing',
   terms: 'https://publikhq.com/terms#api',
   dashboard: 'https://publikhq.com/dashboard/api'
 };
@@ -24,16 +26,18 @@ const KEY_RE = /^pk_(live|test)_[a-z0-9]{12}_[a-z0-9]{32}$/;
 const BYO = 'or use your own key in Settings.';
 
 // Final in-app copy (R21 §4). Rules: "publik API" everywhere; dollars, never
-// tokens; the rate and the monthly figure, never an hourly estimate; the
-// starter amount is rendered from the server's response, never hardcoded.
+// tokens; the starter amount is rendered from the server's response, never
+// hardcoded. Owner D7 (Dec 12 2026): the app names no price and no amount (no
+// rate, no monthly figure, no starting balance); it points to publik's Pricing
+// page (LINKS.pricingPage).
 const COPY = {
   label: PROVIDER_LABEL,
-  cost: 'Every request is priced per use at 50% of the model\'s published list price. Most people spend under $2 a month.',
+  cost: 'Each request is paid from your publik balance. The prices are on publik\'s Pricing page.',
   dataPath: 'Your prompts, screenshots and, while cue listens, your audio go through publik\'s servers to a shared model account. publik never trains on them and does not store them. You can switch to your own key at any time.',
   disclosure: {
     title: 'cue uses publik API',
     intro: 'cue needs an AI model to work. By default it runs on publik API, so you need no key of your own.',
-    cost: 'Every request is priced per use at 50% of the model\'s published list price, from your publik balance. A new computer starts at $0.00. Most people spend under $2 a month. You can see every charge in the app and at publikhq.com.',
+    cost: 'Each request is paid from your publik balance. You can see every charge in the app and at publikhq.com. The prices are on publik\'s Pricing page.',
     dataPath: 'Your prompts, screenshots and, while cue listens, your audio go through publik\'s servers to a shared model account. publik never trains on them and does not store them. You can switch to your own key at any time in Settings.',
     accept: 'Sign in with publik',
     decline: 'Use my own key instead',
@@ -43,7 +47,7 @@ const COPY = {
   // from publik's lib/publik-api/why-it-costs.ts. Same sentence under the
   // first-run card, behind the settings toggle and nowhere else — never a
   // new pricing claim.
-  whyItCosts: 'A provider charges for every request the app makes; publik pays that bill and passes it on at half the provider\'s list price. Nothing is charged behind your back — usage only draws from a plan or pack you choose to buy.',
+  whyItCosts: 'A provider charges for every request the app makes; publik pays that bill and passes it on to you. Nothing is charged behind your back — usage only draws from a plan or pack you choose to buy.',
   whyItCostsToggle: 'Why it costs money',
   cta: {
     cardTitle: 'publik API is set up',
@@ -199,10 +203,13 @@ function describeGatewayError({ status, body, model, retryAfter } = {}) {
     // local sentence stand in.
     const claimed = err.claim_state === 'claimed';
     const fallback = claimed
-      ? `${PROVIDER_LABEL} balance is used up (${formatMicros(err.available_micros || 0)} left). Add a plan or a pack at the link below, ${BYO}`
+      ? `${PROVIDER_LABEL} balance is used up. Start the 7-day free trial or add a plan at the link below, ${BYO}`
       : `${PROVIDER_LABEL}: your balance is too low for this request. Link this computer to your publik account at the link below and pick a plan there, ${BYO}`;
     const message = typeof err.message === 'string' && err.message.trim() ? err.message.trim() : fallback;
-    return { message, action: link(claimed ? 'Add a plan or pack' : 'Link this computer & pick a plan', topUp), fromResponse: message !== fallback };
+    // Owner D3 (Dec 12 2026): no balance = cue offers the way to a plan at once (main.js offerPlanNow).
+    const action = link(claimed ? 'Add a plan or pack' : 'Link this computer & pick a plan', topUp);
+    if (action) action.offerPlan = true;
+    return { message, action, fromResponse: message !== fallback };
   }
   if (status === 401) {
     if (type === 'key_revoked' && err.reprovision === true) {

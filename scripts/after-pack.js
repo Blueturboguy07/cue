@@ -7,6 +7,7 @@ const { execFileSync } = require('child_process');
 const Arch = { 0: 'ia32', 1: 'x64', 2: 'armv7l', 3: 'arm64', 4: 'universal',
                ia32: 0, x64: 1, armv7l: 2, arm64: 3, universal: 4 };
 const { prepareWhisperRuntime } = require('./prepare-whisper-runtime');
+const macShare = require('./build-mac-share');
 const azureSigning = require('./win-azure-sign');
 const { getRuntimeTarget, WHISPER_CPP_VERSION } = require('../src/whisper-runtime-manifest');
 
@@ -45,6 +46,13 @@ module.exports = async function afterPack(context) {
   if (!platform || !architecture) throw new Error('electron-builder did not provide a runtime target.');
 
   const universalMac = platform === 'darwin' && architecture === 'universal';
+  // cue_share.node (owner D1: the menu bar item stays out of screen shares). Every macOS build has it,
+  // whisper runtime or not: one slice per packed app, joined by @electron/universal (lipo), checked here.
+  if (platform === 'darwin') {
+    const shareDirectory = path.join(resourcesDirectory(context, platform), 'cue-share');
+    if (universalMac) macShare.checkUniversalMacShare(shareDirectory);
+    else macShare.buildMacShare({ architectures: [architecture], outputDirectory: shareDirectory });
+  }
   const target = universalMac ? null : getRuntimeTarget(platform, architecture);
   const explicitChoice = process.env.CUE_BUNDLE_WHISPER;
   const bundleWhisper = explicitChoice ? explicitChoice !== '0' : (target ? target.kind === 'archive' : false);

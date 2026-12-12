@@ -139,7 +139,7 @@ test('a publik transcription failure carries the gateway sentence and its one bu
   assert.equal(res.error.provider, 'publik');
   assert.equal(typeof res.error.message, 'string');
   assert.equal(res.error.message, 'Your publik balance is used up.');
-  assert.deepEqual(res.error.action, { kind: 'link', label: 'Add a plan or pack', url: 'https://publikhq.com/dashboard/api' });
+  assert.deepEqual(res.error.action, { kind: 'link', label: 'Add a plan or pack', url: 'https://publikhq.com/dashboard/api', offerPlan: true });
 });
 
 test('the publik data-path copy names audio, since listening can now go through publik', () => {
@@ -162,7 +162,7 @@ const root = path.join(__dirname, '..');
 const mainSrc = fs.readFileSync(path.join(root, 'main.js'), 'utf8');
 
 test('main.js: a reconnect action with revoked marks the key, and publik:reconnect runs publikReconnect', () => {
-  const start = mainSrc.indexOf('function publikHandleErrorAction(action)');
+  const start = mainSrc.indexOf('function publikHandleErrorAction(action');
   const body = mainSrc.slice(start, mainSrc.indexOf('\n}\n', start));
   assert.match(body, /action\.kind === 'reconnect' && action\.revoked/);
   assert.match(body, /publikHandleRevoked\(\{ type: action\.revoked === 'key_revoked' \? 'key_revoked' : 'invalid_api_key', reprovision: false \}\)/);
