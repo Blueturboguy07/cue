@@ -192,3 +192,23 @@ test('macOS universal pass: the hook itself never asks for a "darwin-universal" 
   await assert.rejects(afterPack(context), (error) => !/not packaged for darwin-universal/.test(error.message));
   assert.equal(capturedPrepareCalls.length, 0);
 });
+
+test('Windows: with all six Azure variables, the runtime .exe and .dll files are signed; nothing else is', async () => {
+  const runtime = fs.mkdtempSync(path.join(os.tmpdir(), 'cue-win-runtime-'));
+  for (const name of ['whisper-server.exe', 'ggml.dll', 'whisper.DLL', 'runtime.json', 'whisper.cpp.LICENSE']) {
+    fs.writeFileSync(path.join(runtime, name), 'x');
+  }
+  const signed = [];
+  const names = await afterPack.signWindowsRuntime(runtime, { sign: (file) => signed.push(path.basename(file)) });
+  assert.deepEqual(signed.sort(), ['ggml.dll', 'whisper-server.exe', 'whisper.DLL']);
+  assert.deepEqual(names.sort(), signed.sort());
+
+  const empty = fs.mkdtempSync(path.join(os.tmpdir(), 'cue-win-runtime-'));
+  await assert.rejects(afterPack.signWindowsRuntime(empty, { sign: () => {} }), /No \.exe or \.dll to sign/);
+});
+
+test('Windows: without the Azure variables the after-pack hook signs nothing (the unsigned build of today)', async () => {
+  const context = fakeContext('win32', 'x64');
+  await afterPack(context); // signing would try to run trusted-signing-cli and throw
+  assert.equal(capturedPrepareCalls.length, 1);
+});

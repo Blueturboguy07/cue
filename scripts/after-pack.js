@@ -7,6 +7,7 @@ const { execFileSync } = require('child_process');
 const Arch = { 0: 'ia32', 1: 'x64', 2: 'armv7l', 3: 'arm64', 4: 'universal',
                ia32: 0, x64: 1, armv7l: 2, arm64: 3, universal: 4 };
 const { prepareWhisperRuntime } = require('./prepare-whisper-runtime');
+const azureSigning = require('./win-azure-sign');
 const { getRuntimeTarget, WHISPER_CPP_VERSION } = require('../src/whisper-runtime-manifest');
 
 const RUNTIME_MANIFEST_FILENAME = 'runtime.json';
@@ -61,7 +62,25 @@ module.exports = async function afterPack(context) {
   if (platform === 'darwin') {
     await writeRuntimeManifest(outputDirectory, { target: 'darwin' });
   }
+  if (platform === 'win32' && azureSigning.azureSigningConfigured()) {
+    // electron-builder signs cue.exe, the uninstaller and the installer itself (electron-builder.cjs),
+    // but not the files this hook adds. Sign them here, before the installer packs them.
+    await signWindowsRuntime(outputDirectory);
+  }
 };
+
+/** Sign every .exe and .dll of the Windows whisper runtime (only called when Azure signing is configured). */
+async function signWindowsRuntime(runtimeDirectory, { sign = azureSigning.signFile } = {}) {
+  const entries = await fs.promises.readdir(runtimeDirectory, { withFileTypes: true });
+  const signed = [];
+  for (const entry of entries) {
+    if (!entry.isFile() || !/\.(exe|dll)$/i.test(entry.name)) continue;
+    sign(path.join(runtimeDirectory, entry.name));
+    signed.push(entry.name);
+  }
+  if (!signed.length) throw new Error(`No .exe or .dll to sign in ${runtimeDirectory}.`);
+  return signed;
+}
 
 /** The Resources folder of the packed app: inside cue.app on macOS, `resources/` elsewhere. */
 function resourcesDirectory(context, platform) {
@@ -130,5 +149,6 @@ async function finishUniversalMacRuntime(runtimeDirectory, { readArchitectures =
 }
 
 module.exports.finishUniversalMacRuntime = finishUniversalMacRuntime;
+module.exports.signWindowsRuntime = signWindowsRuntime;
 module.exports.resourcesDirectory = resourcesDirectory;
 module.exports.MAC_UNIVERSAL_ARCHITECTURES = MAC_UNIVERSAL_ARCHITECTURES;

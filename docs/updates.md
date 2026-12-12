@@ -102,7 +102,8 @@ It does every step, in this order, and stops before publishing when any check fa
    `.github/scripts/mac-universal-check.sh` also checks `lipo -archs` of every Mach-O file, the runtime's
    libraries (`otool -L`: system libraries only) and minimum macOS (arm64 11.0, x86_64 10.15), that the
    x86_64 slice of `whisper-server` has no AVX2, FMA, BMI2 or AVX-512 instruction, and that
-   `whisper-server` runs and transcribes a sample on arm64 and on x86_64 (Rosetta 2).
+   `whisper-server` runs and transcribes a sample on arm64 and on x86_64 (Rosetta 2). The Windows
+   installer is signed in CI only when the Azure secrets exist (see "Windows signing" below).
 3. A DRAFT release `vX.Y.Z` for that commit.
 4. macOS: downloads the universal app (artifact `mac-universal-unsigned-app`), signs it with
    `Developer ID Application: Mann Bellani (R5R3ZS54LV)` (every nested Mach-O file first, `whisper-server`
@@ -147,6 +148,17 @@ writes the same small file in its own folder (`publik-app-update.yml` in the use
 The publik listing must link the one mac file, `cue-X.Y.Z-mac-universal.zip`, for every Mac (Apple silicon
 and Intel). There is no per-CPU mac file any more.
 
+## Windows signing
+
+`publik-build.yml` signs the Windows files with Azure Artifact Signing (formerly Trusted Signing), the
+pattern of Iris, ONLY when all six repo secrets exist: `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET`,
+`AZURE_TENANT_ID`, `AZURE_SIGNING_ENDPOINT`, `AZURE_SIGNING_ACCOUNT`, `AZURE_SIGNING_PROFILE`. Without them
+(today) the installer is unsigned and the job stays green; with some but not all, the job warns and stays
+unsigned. With all six, the job installs `trusted-signing-cli` (`cargo install trusted-signing-cli --locked`)
+and `electron-builder.cjs` adds a sign hook (`scripts/win-azure-sign.js`): electron-builder signs `cue.exe`
+before the installer packs it, the uninstaller and `cue-win-x64.exe`; `scripts/after-pack.js` signs
+`whisper-server.exe` and its DLLs. A step then checks every one of them with `Get-AuthenticodeSignature`.
+The signing happens before the upload, so the release script makes `latest.yml` from the signed installer.
 
 ## Live update proof
 
@@ -209,8 +221,8 @@ Every installed app trusts only the keys in `PUBLIK_UPDATE_PUBLIC_KEYS` (`publik
 
 Users who skip the transition release cannot verify feeds that the new key signs. They must install
 again by hand. If the old private key leaks, do the same steps at once. Until users have the new list,
-a leaked key lets an attacker sign a feed. On Windows the installer is not code-signed, so the key is
-the only protection there. On macOS, Squirrel.Mac still requires the Developer ID signature.
+a leaked key lets an attacker sign a feed. On Windows the installer is code-signed only when the Azure
+secrets exist ("Windows signing"); without them the key is the only protection there. On macOS, Squirrel.Mac still requires the Developer ID signature.
 
 ## Test builds and the proof
 

@@ -25,6 +25,13 @@ const canNotarize =
   !!process.env.APPLE_APP_SPECIFIC_PASSWORD &&
   !!process.env.APPLE_TEAM_ID;
 
+// Windows: Azure Artifact Signing (scripts/win-azure-sign.js), ONLY when all six AZURE_* variables
+// are set. Without them the config is the unsigned one that every cue release so far used.
+const azureSign = require("./scripts/win-azure-sign.js");
+const windowsSigning = azureSign.azureSigningConfigured()
+  ? { signtoolOptions: { sign: azureSign, signingHashAlgorithms: ["sha256"] } }
+  : {};
+
 /** @type {import('electron-builder').Configuration} */
 module.exports = {
   appId: "com.cue.overlay",
@@ -74,6 +81,9 @@ module.exports = {
   win: {
     target: [{ target: "nsis", arch: ["x64"] }],
     artifactName: "${productName}-win-${arch}.${ext}",
+    // electron-builder calls the sign hook for cue.exe, the uninstaller and cue-win-x64.exe; one
+    // SHA-256 signature each (Azure Artifact Signing does not make SHA-1 signatures).
+    ...windowsSigning,
   },
   // A per-user install with a visible directory step: cue is a personal overlay,
   // not a machine-wide service, so it should never need an elevation prompt.

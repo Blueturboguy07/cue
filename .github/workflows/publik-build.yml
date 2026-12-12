@@ -12,8 +12,9 @@ name: publik build
 #            minimum macOS, no AVX2/FMA/BMI2/AVX-512 in the x86_64 slice, and
 #            whisper-server --help plus a real transcription on arm64 and on
 #            x86_64 (Rosetta 2).
-#   Windows  the normal NSIS installer, unsigned (there is no Windows
-#            certificate), then the publik self-test of the installed app.
+#   Windows  the normal NSIS installer, then the publik self-test of the
+#            installed app. Signed with Azure Artifact Signing ONLY when the six
+#            AZURE_* secrets exist (see the Windows job); unsigned without them.
 #   Linux    the two AppImages and the two .deb files, then the publik self-test of the x64 app.
 #
 # The publik self-test (.github/scripts/publik-self-test.cjs) starts the built
@@ -144,7 +145,7 @@ jobs:
           retention-days: 7
 
   windows:
-    name: Windows installer (x64, unsigned)
+    name: Windows installer (x64; signed only when the Azure secrets exist)
     runs-on: windows-latest
     timeout-minutes: 40
     steps:
@@ -175,8 +176,76 @@ jobs:
           '
           node -e 'const c = require("./src/publik-build.json"); if (!c.appToken) process.exit(1); console.log("publik app token embedded for", c.appSlug)'
 
+      # Azure Artifact Signing (formerly Trusted Signing), the pattern of Iris
+      # (Blueturboguy07/iris, iris-release.yml): the same six secrets and trusted-signing-cli.
+      #   AZURE_CLIENT_ID / AZURE_CLIENT_SECRET / AZURE_TENANT_ID   the service principal
+      #   AZURE_SIGNING_ENDPOINT   e.g. https://wus2.codesigning.azure.net
+      #   AZURE_SIGNING_ACCOUNT    the Artifact Signing account
+      #   AZURE_SIGNING_PROFILE    the certificate profile
+      # The check is in the script, NOT in an `if:`: GitHub does not give the `secrets` context to a
+      # step-level `if`, and a reference there rejects the whole run. Without all six secrets the build
+      # is unsigned and green, as every cue release so far. With them, electron-builder.cjs signs
+      # cue.exe (before the installer packs it), the uninstaller and cue-win-x64.exe, and
+      # scripts/after-pack.js signs whisper-server.exe and its DLLs. scripts/publik-release.sh then
+      # makes latest.yml from this signed installer.
+      - name: Azure Artifact Signing (only when the secrets exist)
+        id: azure
+        shell: pwsh
+        env:
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_SIGNING_ENDPOINT: ${{ secrets.AZURE_SIGNING_ENDPOINT }}
+          AZURE_SIGNING_ACCOUNT: ${{ secrets.AZURE_SIGNING_ACCOUNT }}
+          AZURE_SIGNING_PROFILE: ${{ secrets.AZURE_SIGNING_PROFILE }}
+        run: |
+          $names = 'AZURE_CLIENT_ID','AZURE_CLIENT_SECRET','AZURE_TENANT_ID','AZURE_SIGNING_ENDPOINT','AZURE_SIGNING_ACCOUNT','AZURE_SIGNING_PROFILE'
+          $missing = @($names | Where-Object { -not ([Environment]::GetEnvironmentVariable($_)) })
+          if ($missing.Count -eq $names.Count) {
+            Write-Host 'No Azure signing secrets: the installer stays unsigned.'
+            "signed=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+            exit 0
+          }
+          if ($missing.Count -gt 0) {
+            Write-Host "::warning::Azure signing is half configured (missing: $($missing -join ', ')). The installer stays unsigned."
+            "signed=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+            exit 0
+          }
+          cargo install trusted-signing-cli --locked
+          if ($LASTEXITCODE -ne 0) { throw 'cargo install trusted-signing-cli failed' }
+          "signed=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
       - name: Build Windows
+        # The secrets reach electron-builder only to sign. electron-builder.cjs turns signing on only when
+        # all six are set; without them this is the unsigned build.
+        env:
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_SIGNING_ENDPOINT: ${{ secrets.AZURE_SIGNING_ENDPOINT }}
+          AZURE_SIGNING_ACCOUNT: ${{ secrets.AZURE_SIGNING_ACCOUNT }}
+          AZURE_SIGNING_PROFILE: ${{ secrets.AZURE_SIGNING_PROFILE }}
         run: npm run dist:win
+
+      - name: Check the signatures
+        shell: pwsh
+        env:
+          SIGNED: ${{ steps.azure.outputs.signed }}
+        run: |
+          $files = @('dist\cue-win-x64.exe', 'dist\win-unpacked\cue.exe') + @(Get-ChildItem -Path dist\win-unpacked\resources\whisper-runtime -File | Where-Object { $_.Extension -in '.exe', '.dll' } | ForEach-Object { $_.FullName })
+          $bad = 0
+          foreach ($file in $files) {
+            $sig = Get-AuthenticodeSignature -FilePath $file
+            $who = if ($sig.SignerCertificate) { $sig.SignerCertificate.Subject } else { '-' }
+            Write-Host ("{0,-60} {1,-12} {2}" -f (Split-Path $file -Leaf), $sig.Status, $who)
+            if ($env:SIGNED -eq 'true' -and $sig.Status -ne 'Valid') { $bad++ }
+          }
+          if ($env:SIGNED -eq 'true') {
+            if ($bad -gt 0) { throw "$bad file(s) are not validly signed" }
+            Write-Host 'Azure Artifact Signing: every file above is validly signed.'
+          } else {
+            Write-Host 'Unsigned build (no Azure signing secrets). This is expected today.'
+          }
 
       - name: Check the packed app
         shell: bash
