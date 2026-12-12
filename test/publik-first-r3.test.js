@@ -59,7 +59,7 @@ function onboardingSteps({ available }) {
   const boot = rendererSrc.slice(rendererSrc.indexOf('    if (publikState.available) {\n      OB_STEPS.splice'), rendererSrc.indexOf('    // R4: shortcut hints'));
   assert.ok(boot.length > 0, 'boot splice not found');
   const ctx = vm.createContext({
-    isWindows: false, permissionHelp: 'help', permissionButtons: [], sayShortcut: '', assistShortcut: '', quitShortcut: '',
+    isWindows: false, isLinux: false, permissionHelp: 'help', permissionButtons: [], sayShortcut: '', assistShortcut: '', quitShortcut: '',
     finishOnboard: () => {}, openSettings: () => {}, publikState: { available },
     publikStep: () => ({ title: 'publik step', buttons: [] })
   });
@@ -86,7 +86,7 @@ function publikStepIn({ obDialog = false, state = {}, provider = 'publik' } = {}
   const src = rendererSrc.slice(rendererSrc.indexOf('  const WELCOME_SUB'), rendererSrc.indexOf('  // The first-run card (CONTRACT §12.1)'));
   const ctx = vm.createContext({
     publikState: { copy: pub.COPY, connected: false, revoked: false, ...state },
-    settings: { provider }, obDialog, window: { cuePublikCard: card },
+    settings: { provider }, obDialog, isLinux: false, window: { cuePublikCard: card },
     esc: (t) => String(t)
   });
   vm.runInContext(`${src}\nthis.step = publikStep();`, ctx);

@@ -62,7 +62,7 @@ html, body {
 #settings-scrim, #onboard-scrim, #consent-scrim, #update-scrim {
   opacity: var(--cue-opacity, 1);
 }
-#app.opacity-open { padding-top: 82px; }
+/* #app.opacity-open: no extra top padding (the popover opens downward). */
 #toolbar, #panel-wrap, #settings-scrim, #onboard-scrim, #consent-scrim, #update-scrim { pointer-events: auto; }
 /* #app is a flex column: without this the toolbar is a shrinkable flex item, so
    a tall panel (long transcript, long response) squeezes the Stop/Hide/Quit
@@ -118,7 +118,9 @@ html, body {
 .tb-opacity:hover { background: rgba(255,255,255,0.08); }
 .tb-opacity.on { background: rgba(255,255,255,0.10); }
 .opacity-popover {
-  position: absolute; bottom: calc(100% + 8px); left: 0; z-index: 60;
+  /* Opens below the button, over the panel: the bar no longer moves down to make room above it
+     (blind test r2 #36, r2b #26). */
+  position: absolute; top: calc(100% + 8px); left: 0; z-index: 60;
   display: flex; flex-direction: column; align-items: stretch; gap: 6px;
   padding: 8px 12px; min-width: 180px;
   background: var(--bg);
@@ -189,6 +191,8 @@ html, body {
 /* ============================ Panel ============================ */
 #panel-wrap { position: relative; margin-top: 12px; width: 624px; }
 button:focus { outline: none; }
+/* A visible ring for keyboard focus only (blind test r2 #46: Tab moved focus with no sign of where). */
+button:focus-visible { outline: 2px solid rgba(96,165,250,0.95); outline-offset: 2px; }
 #live-dot {
   position: absolute; top: -3px; left: -5px; z-index: 4;
   width: 10px; height: 10px; border-radius: 50%;
@@ -263,6 +267,7 @@ button:focus { outline: none; }
   -webkit-user-select: text; user-select: text;
 }
 .interim-transcript.show { display: block; animation: fadeUp 150ms ease both; }
+.interim-transcript.heard { font-style: normal; color: rgba(255,255,255,0.8); }
 
 /* VAD speaking indicator on live dot */
 #live-dot.speaking {
@@ -899,6 +904,7 @@ button:focus { outline: none; }
 .stt-stopping     { color: #facc15; }
 .stt-batch        { color: rgba(160,210,255,0.7); }
 .stt-error        { color: #fca5a5; }
+.stt-stopped      { color: #fca5a5; }
 
 /* ============================ Live dot states (R9) ============================ */
 #live-dot.idle {
@@ -941,3 +947,22 @@ button:focus { outline: none; }
 .cs-title { font-size: 15px; font-weight: 620; color: var(--tx-1); line-height: 1.35; }
 .cs-body { margin-top: 10px; color: var(--tx-mut); font-size: 12.5px; line-height: 1.5; white-space: pre-line; }
 .cs-actions { display: flex; gap: 10px; justify-content: center; margin-top: 18px; }
+
+/* Linux: no compositor blur, so a dimmed sheet backdrop showed as a grey box over part of the screen
+   (blind test r2 #47). The sheets keep their own card; the backdrop is clear there. */
+.platform-linux #settings-scrim, .platform-linux #onboard-scrim, .platform-linux #consent-scrim, .platform-linux #update-scrim {
+  background: transparent; -webkit-backdrop-filter: none; backdrop-filter: none;
+}
+
+/* The sample conversation's label (blind test r2 #29). */
+.example-label { font-size: 11px; letter-spacing: .04em; text-transform: uppercase; color: var(--tx-mut); margin: 0 0 6px; }
+
+/* Markdown heading lines and the Copy button under an answer (blind test r2 #37, r2b #25). */
+.ai-text .md-h { font-weight: 700; margin: 10px 0 4px; }
+.ai-copy { display: inline-block; align-self: flex-start; width: auto; margin: 4px 0 0; padding: 2px 10px; font-size: 11.5px; border-radius: 999px;
+  border: 1px solid rgba(255,255,255,0.18); background: rgba(255,255,255,0.06); color: var(--tx-2); cursor: pointer; }
+.ai-copy:hover { background: rgba(255,255,255,0.12); }
+
+/* While a notice shows, the answer area gives up its room, so the panel bottom stays in the window
+   (blind test r2 #40). */
+#panel-main:has(#cue-status.show) #messages { max-height: calc(50vh - 64px); }

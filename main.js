@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, globalShortcut, screen, session, desktopCapturer, shell, dialog, systemPreferences } = require('electron');
+const { app, BrowserWindow, ipcMain, globalShortcut, screen, session, desktopCapturer, shell, dialog, systemPreferences, clipboard, Menu } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
@@ -123,6 +123,12 @@ let appLaunched = false;
 // -------- capture / transcript state --------
 const state = { capturing: false, busy: false, transcribing: { you: false, them: false } };
 let sttDisabled = false; // set when the key can't reach any speech model (stops retry spam)
+// Transcription stopped for good while the session goes on: the header must say so, not "Transcription
+// running" (blind test r2 #44, r2b #11: it said "running" for minutes after "Transcription stopped").
+function stopTranscriptionForGood() {
+  sttDisabled = true;
+  if (state.capturing) send('stt:status', { provider: 'cloud', status: 'stopped' });
+}
 const buffers = { you: [], them: [] };
 const publikSttBatchers = { you: new UtteranceBatcher(), them: new UtteranceBatcher() };
 const sttInFlight = { you: Promise.resolve(null), them: Promise.resolve(null) }; // the channel's transcription request, if any
@@ -277,6 +283,7 @@ async function getWhisperOverview() {
 // the history sidebar can slide out left or right. Must match --main-w/--side-w in
 // styles.css. Saved windowX is the main column's x, not the window's.
 const MAIN_W = 700, SIDE_W = 300;
+const WINDOW_TITLE = isLinux ? 'cue' : 'Microsoft Edge Update';
 
 function saveWindowPosition() {
   if (!win || win.isDestroyed()) return;
@@ -372,19 +379,29 @@ function createWindow() {
     moveSaveTimer = setTimeout(saveWindowPosition, 500);
   });
 
-  win.setTitle('Microsoft Edge Update'); // set before load
+  // The disguised title keeps cue unnamed in task lists on macOS and Windows. Linux shows the title in the
+  // taskbar and cannot hide cue from screen shares anyway, so there it is plain "cue" (blind test r2 #33).
+  win.setTitle(WINDOW_TITLE); // set before load
 
+  win.webContents.on('context-menu', (_e, params) => {
+    const items = contextMenuFor(params);
+    if (items.length && win && !win.isDestroyed()) Menu.buildFromTemplate(items).popup({ window: win });
+  });
   win.webContents.on('did-finish-load', () => {
     win.showInactive();
-    win.setTitle('Microsoft Edge Update');
+    win.setTitle(WINDOW_TITLE);
     if (restoredTurns.length) {
       // A meeting was in progress when cue last exited: put its transcript back
       // in the sidebar so Recap / Follow-up pick up where the conversation was.
       const turns = restoredTurns;
       restoredTurns = [];
       send('transcript:restore', { turns });
+      // The answers of that meeting come back too, in the panel (blind test r2 #10). The status line
+      // says exactly what came back.
+      const answers = meetingMemory ? meetingMemory.resumedAnswers() : [];
+      if (answers.length) send('answers:restore', { answers });
       const ageMin = Math.max(1, Math.round((Date.now() - turns[turns.length - 1].ts) / 60000));
-      send('status', { message: `Resumed your meeting from ${ageMin} min ago (${turns.length} turns restored).` });
+      send('status', { message: resumedMessage(ageMin, turns.length, answers.length) });
     }
     // Warn about missing content protection on old Windows builds
     if (isWindows && shouldProtect && !WIN_SUPPORTS_CONTENT_PROTECTION) {
@@ -528,7 +545,7 @@ function transcribePiece(channel, pcm, settings, stt, { context = '', session = 
     state.transcribing[channel] = true;
     try {
       if (!stt.available) {
-        if (!sttDisabled) { sttDisabled = true; send('status', { message: noTranscriptionMessage(settings) }); }
+        if (!sttDisabled) { stopTranscriptionForGood(); send('status', { message: noTranscriptionMessage(settings) }); }
         return null;
       }
       const res = await stt.transcribe(pcm, { context });
@@ -697,14 +714,14 @@ function handleSttError(err, settings) {
     // "update your key" is wrong for a key cue minted.
     const passing = isPassingSttError(err);
     if (passing) { reportLostAudio(null, err); return; }
-    sttDisabled = true;
-    send('status', { message: `Transcription stopped: ${err.message}`, action: err.action || null });
+    stopTranscriptionForGood();
+    send('status', { message: `Transcription stopped: ${err.message}${localSttHint()}`, action: err.action || null });
     if (err.action) publikHandleErrorAction(err.action);
     return;
   }
   const isQuota = err.status === 429 || err.code === 'RESOURCE_EXHAUSTED' || (err.message && err.message.includes('Quota exceeded'));
   const noAccess = err.status === 403 || err.status === 401 || err.code === 'model_not_found' || isQuota;
-  sttDisabled = true; // stop hammering the API every few seconds
+  stopTranscriptionForGood(); // stop hammering the API every few seconds
   if (noAccess) {
     send('status', { message: `Transcription off: your ${err.provider} key was rejected or hit a quota limit. Update your key in Settings to resume.` });
   } else {
@@ -750,7 +767,7 @@ function initStreamingSTT() {
           send('status', { message: `Streaming transcription (${err.provider}) error: ${err.message}. Falling back to batch mode.` });
           startFlushLoop();
         } else if (!sttDisabled) {
-          sttDisabled = true;
+          stopTranscriptionForGood();
           send('status', { message: `Transcription stopped (${err.provider}): ${err.message}. The selected provider has no batch fallback.` });
         }
         streamingMode = false;
@@ -1042,6 +1059,59 @@ async function setCapturing(active) {
   return false;
 }
 
+// The free way to keep listening when publik transcription stops, named only when this computer has the
+// local runtime (blind test r2 #20: the message named only a plan, the trial or an own key).
+function localSttHint() {
+  let available = false;
+  try { available = !!getWhisperRuntime().available; } catch { available = false; }
+  return available ? ' Or pick Local in Settings › Audio: it runs on this computer and does not use your balance.' : '';
+}
+
+// A switch between Local and the cloud route while a session runs takes effect at once, with no End and Start
+// session (blind test r2 #20). Only main's side changes: the microphone and meeting audio keep running.
+function sttRouteOf(settings) { return ((settings && settings.sttProvider) || 'auto') === 'local' ? 'local' : 'cloud'; }
+async function switchSttRoute() {
+  if (!state.capturing) return;
+  const settings = store.getSettings();
+  const want = sttRouteOf(settings);
+  if (want === (localWhisperTranscriber ? 'local' : 'cloud')) return;
+  if (want === 'local') {
+    try {
+      await startLocalWhisper(settings); // from here routeAudio() feeds the local transcriber
+    } catch (error) {
+      // The session goes on with the route it had: no "error" state, and the session button stays.
+      send('status', { message: `Local transcription could not start: ${error.message} cue keeps transcribing the way it did before.` });
+      return;
+    }
+    stopFlushLoop();
+    stopStreamingSTT();
+    buffers.you = []; buffers.them = [];
+    publikSttBatchers.you.reset(); publikSttBatchers.them.reset();
+    sttDisabled = false;
+    send('capture:state', { active: true, streaming: false, mode: 'local' });
+    return;
+  }
+  const local = localWhisperTranscriber;
+  localWhisperTranscriber = null;
+  if (local) {
+    try { await local.stop(); } catch (error) { console.log('[local-whisper] stop error', error && error.message); }
+    activeWhisperModelId = null;
+  }
+  sttDisabled = false;
+  startSttSession();
+  const streaming = initStreamingSTT();
+  if (!streaming) startFlushLoop();
+  send('capture:state', { active: true, streaming: streamingMode, mode: streaming ? 'streaming' : 'batch' });
+}
+
+// "Resumed your meeting from 5 min ago: 12 transcript lines and 3 answers are back." Only what came back.
+function resumedMessage(ageMin, turnCount, answerCount) {
+  const lines = `${turnCount} transcript line${turnCount === 1 ? '' : 's'}`;
+  const answers = answerCount ? ` and ${answerCount} answer${answerCount === 1 ? '' : 's'}` : '';
+  const verb = turnCount === 1 && !answerCount ? 'is' : 'are';
+  return `Resumed your meeting from ${ageMin} min ago: ${lines}${answers} ${verb} back.`;
+}
+
 // -------- feature runner --------
 async function runFeature(mode, userText) {
   if (state.busy) return;
@@ -1109,9 +1179,13 @@ async function runFeature(mode, userText) {
     // every feature actually ran with.
     console.log(`[llm] mode=${mode} transcriptTurns=${transcript.length} capturing=${state.capturing}`);
     if (def.transcriptRequired && transcript.length === 0) {
+      // Name the real button and the real cause (blind test r2b #31: the text named a "listen" button that
+      // does not exist, while the session ran and transcription had stopped for an empty balance).
       send('llm:error', { message: state.capturing
-        ? 'Nothing has been transcribed yet — say something (or let the other side talk) and try again.'
-        : 'Nothing captured yet — press the listen button first so cue can hear the conversation.' });
+        ? (sttDisabled
+          ? 'Nothing was transcribed: transcription stopped. The note at the top of cue says why.'
+          : 'Nothing has been transcribed yet — say something (or let the other side talk) and try again.')
+        : 'Nothing captured yet. Click Start session in the top bar so cue can hear the conversation, then try again.' });
       return;
     }
 
@@ -1136,6 +1210,7 @@ async function runFeature(mode, userText) {
     // The signal repeats at most every 5 s, which keeps the renderer's busy
     // failsafe from firing during a long think.
     let answerStarted = false;
+    let answerText = '';
     let thinkingSentAt = 0;
     const noteActivity = (kind) => {
       if (streamSettled) return;
@@ -1151,7 +1226,7 @@ async function runFeature(mode, userText) {
           system,
           turns: [{ role: 'user', text: built }],
           imageDataUrl,
-          onToken: (t) => { if (streamSettled) return; answerStarted = true; rearm(); send('llm:token', { text: t }); },
+          onToken: (t) => { if (streamSettled) return; answerStarted = true; answerText += t; rearm(); send('llm:token', { text: t }); },
           onActivity: noteActivity,
           signal: guard.signal,
           onResponse: settings.provider === publik.PUBLIK_PROVIDER ? (res) => publikNoteHeaders(res && res.headers) : undefined,
@@ -1166,6 +1241,8 @@ async function runFeature(mode, userText) {
       guard.clear();
     }
     send('llm:done', {});
+    // Kept with the open meeting, so a reopen shows it again (blind test r2 #10).
+    if (meetingMemory) meetingMemory.onAnswer({ ts: Date.now(), mode, userBubble, category, small: !!def.small, text: answerText });
     // The own key answered: it is not bad (any more).
     clearOwnKeyFailed(settings.provider);
     // Streams settle after their headers, so the charge is reconciled from
@@ -1194,6 +1271,8 @@ async function runFeature(mode, userText) {
 // renderer, and the renderer's whole-object Save can never clobber it.
 ipcMain.handle('settings:get', () => store.redactForRenderer(store.getSettings()));
 ipcMain.handle('settings:set', (_e, patch) => {
+  // A Settings save lets transcription try again; the header says it runs again.
+  if (sttDisabled && state.capturing) send('stt:status', { provider: 'cloud', status: 'resumed' });
   sttDisabled = false;
   const before = store.getSettings();
   const beforeProvider = before.provider;
@@ -1209,6 +1288,11 @@ ipcMain.handle('settings:set', (_e, patch) => {
   }
   // Restart slide polling with the new interval when capturing (keeps slides).
   if (state.capturing) startSlideLoop();
+  // Local <-> cloud transcription: at once, in line with Start/End session.
+  if (state.capturing && sttRouteOf(before) !== sttRouteOf(next)) {
+    captureTransition = captureTransition.catch(() => state.capturing)
+      .then(() => switchSttRoute()).catch(() => {}).then(() => state.capturing);
+  }
   return store.redactForRenderer(next);
 });
 
@@ -1617,7 +1701,70 @@ ipcMain.handle('slides:clear', () => {
 ipcMain.on('ask', (_e, payload) => runFeature(payload.mode, payload.text));
 ipcMain.on('mic:pcm', (_e, arrayBuffer) => { if (state.capturing) routeAudio('you', arrayBuffer); });
 ipcMain.on('system:pcm', (_e, arrayBuffer) => { if (state.capturing) routeAudio('them', arrayBuffer); });
-ipcMain.on('mouse:ignore', (_e, v) => { if (win) win.setIgnoreMouseEvents(!!v, { forward: true }); });
+// Click-through. The renderer says when the pointer is over a gap (ignore) or over cue's own UI (take clicks).
+// It learns where the pointer is from mousemove events, and while the window ignores the mouse those come only
+// through `forward: true` (blind test r2: every click went to the window behind cue in 7 of 11 sessions).
+//   macOS, Windows: main also watches the pointer while the window ignores the mouse and tells the renderer
+//     where it is, so clicks come back even when the forwarded moves stop (Windows, after a relaunch).
+//   Linux: X11 forwards no mouse moves to a window that ignores the mouse, and Chromium's cursor position
+//     stays at the last place cue saw the pointer, so neither path works. The window never ignores the mouse
+//     there; instead its shape is cue's UI only (window:shape), and the screen behind takes every other click.
+let mouseIgnored = false;
+let cursorWatch = null;
+let lastCursorKey = '';
+ipcMain.on('mouse:ignore', (_e, v) => {
+  if (!win || win.isDestroyed()) return;
+  mouseIgnored = !!v && !isLinux;
+  win.setIgnoreMouseEvents(mouseIgnored, { forward: true });
+  if (mouseIgnored) startCursorWatch(); else stopCursorWatch();
+});
+// Copy for answers, the recap and the email (blind test r2b #25): the Copy button under each answer, and a
+// right-click menu with Copy on selected text and Cut / Copy / Paste in the question box.
+ipcMain.on('clipboard:write', (_e, text) => {
+  if (typeof text === 'string' && text.length <= 200_000) clipboard.writeText(text);
+});
+function contextMenuFor(params) {
+  if (params.isEditable) {
+    return [{ role: 'cut' }, { role: 'copy' }, { role: 'paste' }, { type: 'separator' }, { role: 'selectAll' }];
+  }
+  if (params.selectionText && params.selectionText.trim()) return [{ role: 'copy' }];
+  return [];
+}
+const MAX_SHAPE_RECTS = 16;
+ipcMain.on('window:shape', (_e, rects) => {
+  if (!isLinux || !win || win.isDestroyed() || typeof win.setShape !== 'function') return;
+  const clean = (Array.isArray(rects) ? rects : []).slice(0, MAX_SHAPE_RECTS).map((r) => ({
+    x: Math.max(0, Math.round(Number(r && r.x) || 0)),
+    y: Math.max(0, Math.round(Number(r && r.y) || 0)),
+    width: Math.max(0, Math.round(Number(r && r.width) || 0)),
+    height: Math.max(0, Math.round(Number(r && r.height) || 0)),
+  })).filter((r) => r.width > 0 && r.height > 0);
+  // An empty list makes the whole window rectangular again: keep one pixel instead.
+  win.setShape(clean.length ? clean : [{ x: 0, y: 0, width: 1, height: 1 }]);
+});
+function cursorPointInWindow() {
+  if (!win || win.isDestroyed() || !win.isVisible()) return null;
+  const p = screen.getCursorScreenPoint();
+  const b = win.getBounds();
+  if (p.x < b.x || p.y < b.y || p.x >= b.x + b.width || p.y >= b.y + b.height) return null;
+  return { x: p.x - b.x, y: p.y - b.y };
+}
+function startCursorWatch() {
+  if (cursorWatch) return;
+  lastCursorKey = '';
+  cursorWatch = setInterval(() => {
+    if (!mouseIgnored || !win || win.isDestroyed()) { stopCursorWatch(); return; }
+    const point = cursorPointInWindow();
+    const key = point ? `${point.x},${point.y}` : '';
+    if (!point || key === lastCursorKey) { lastCursorKey = key; return; }
+    lastCursorKey = key;
+    win.webContents.send('cursor:point', point);
+  }, 40);
+}
+function stopCursorWatch() {
+  clearInterval(cursorWatch);
+  cursorWatch = null;
+}
 // Window dragging is done here rather than with CSS drag regions, which misbehave while the
 // renderer toggles click-through. The window follows the cursor until the renderer says stop.
 let windowDrag = null;
@@ -1643,7 +1790,17 @@ function stopWindowDrag() {
   clearInterval(windowDrag);
   windowDrag = null;
 }
-ipcMain.on('open-pane', (_e, url) => { shell.openExternal(url).catch(() => {}); });
+// Only the system settings panes. Windows: Settings opened behind the always-on-top overlay, so cue's guide
+// covered the switch it asked for (blind test r2 #19). cue steps back (not on top) until the person clicks it.
+ipcMain.on('open-pane', (e, url) => {
+  if (typeof url !== 'string' || !/^(ms-settings:|x-apple\.systempreferences:)/.test(url)) return;
+  const from = BrowserWindow.fromWebContents(e.sender);
+  if (isWindows && from && from === win && !win.isDestroyed()) {
+    win.setAlwaysOnTop(false);
+    win.once('focus', () => { if (win && !win.isDestroyed()) win.setAlwaysOnTop(true, 'screen-saver', 1); });
+  }
+  shell.openExternal(url).catch(() => {});
+});
 ipcMain.on('app:quit', () => app.quit());
 ipcMain.on('log', (_e, msg) => console.log('[renderer]', msg));
 // -------- resume / job-description file import --------
@@ -1677,6 +1834,19 @@ ipcMain.handle('applink:revoke', (_e, callerId) => {
   // rather than silently inheriting whatever it was granted or denied before.
   store.clearSlidesConsent(callerId);
   return revokeAppLinkCaller(callerId);
+});
+
+// The setup step's "Check screen access": one small capture, so a macOS box about screen access (on macOS 15
+// and later: "bypass the system private window picker") comes during setup, not at the first answer in a call
+// (blind test r2b #9). ok: the capture had real pixels.
+ipcMain.handle('screen:check', async () => {
+  try {
+    const sources = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: 16, height: 16 } });
+    const bmp = sources.length ? sources[0].thumbnail.toBitmap() : null;
+    return { ok: !!(bmp && bmp.some((byte) => byte !== 0)) };
+  } catch (_) {
+    return { ok: false };
+  }
 });
 
 // -------- permissions IPC --------

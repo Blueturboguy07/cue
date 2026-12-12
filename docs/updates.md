@@ -16,10 +16,13 @@ lock (see "Test builds and the proof").
    If the signature is missing or wrong, the app stops there. It downloads nothing.
 3. The feed must name this app (`publikApp: cue`) and give a sha512 for each file.
 4. electron-updater downloads the file that the feed names. It refuses the file if its sha512 is not the
-   one in the signed feed. Windows downloads the NSIS installer (`cue-win-x64.exe`). macOS downloads the zip
-   of its architecture (the file whose name has `arm64` on Apple silicon, the other one on Intel), and
-   Squirrel.Mac also refuses an app that does not satisfy the code signature of the running app (same
-   bundle ID `com.cue.overlay`, same Developer ID). This keeps the microphone and screen-recording grants.
+   one in the signed feed. Windows downloads the NSIS installer (`cue-win-x64.exe`). macOS downloads the
+   universal zip (`cue-X.Y.Z-mac-universal.zip`, one app for Apple silicon and Intel). electron-updater
+   takes the zip whose name has no `arm64` on both CPUs, so the same file serves every Mac. Releases up
+   to 0.2.21 had one zip per CPU (`-mac-x64.zip`, `-mac-arm64.zip`); their apps update to the universal
+   zip the same way. Squirrel.Mac also refuses an app that does not satisfy the code signature of the
+   running app (same bundle ID `com.cue.overlay`, same Developer ID). This keeps the microphone and
+   screen-recording grants.
 5. The app asks: "cue X is ready to install. Restart now?" **Later** installs the update when you quit.
    The app never restarts by itself.
 
@@ -51,15 +54,12 @@ A failure in the background is silent (the log has it). A manual check always sh
 A mac feed file looks like this (`scripts/publik-update-feed.cjs write` makes it):
 
 ```yaml
-version: '0.2.16'
+version: '0.2.30'
 publikApp: 'cue'
 files:
-  - url: 'https://github.com/Blueturboguy07/cue/releases/download/v0.2.16/cue-0.2.16-mac-x64.zip'
+  - url: 'https://github.com/Blueturboguy07/cue/releases/download/v0.2.30/cue-0.2.30-mac-universal.zip'
     sha512: '<base64>'
-    size: 123456789
-  - url: 'https://github.com/Blueturboguy07/cue/releases/download/v0.2.16/cue-0.2.16-mac-arm64.zip'
-    sha512: '<base64>'
-    size: 123456789
+    size: 223456789
 path: '<the url of the first file>'
 sha512: '<the sha512 of the first file>'
 releaseDate: '2026-11-18T00:00:00.000Z'
@@ -96,24 +96,34 @@ It does every step, in this order, and stops before publishing when any check fa
    (the two files a bump touches), commits `release: cue vX.Y.Z` and pushes (`PUBLIK_RELEASE_TRAILER` adds a
    trailer line). Then every bump file must say X.Y.Z.
 2. CI build: **publik build** (`publik-build.yml`) for that commit, or an earlier green run of the same commit.
-   It builds the Windows installer, the two Linux AppImages and the two macOS apps (unsigned), checks the
-   publik app token in the packed apps and runs the publik self-test.
+   It builds the Windows installer, the Linux AppImages and .deb files, and ONE universal macOS app
+   (arm64 + x86_64, unsigned) with the local Whisper runtime (`CUE_BUNDLE_WHISPER=1`). It checks the
+   publik app token in the packed apps and runs the publik self-test. For the mac app,
+   `.github/scripts/mac-universal-check.sh` also checks `lipo -archs` of every Mach-O file, the runtime's
+   libraries (`otool -L`: system libraries only) and minimum macOS (arm64 11.0, x86_64 10.15), that the
+   x86_64 slice of `whisper-server` has no AVX2, FMA, BMI2 or AVX-512 instruction, and that
+   `whisper-server` runs and transcribes a sample on arm64 and on x86_64 (Rosetta 2). The Windows
+   installer is signed in CI only when the Azure secrets exist (see "Windows signing" below).
 3. A DRAFT release `vX.Y.Z` for that commit.
-4. macOS, per architecture: signs the app with `Developer ID Application: Mann Bellani (R5R3ZS54LV)` (inner
-   code first, hardened runtime, `build-resources/entitlements.mac.plist`), notarizes it
-   (`xcrun notarytool submit --keychain-profile publik --wait`), staples it, checks it, and zips it
-   (`ditto -c -k --sequesterRsrc --keepParent`): `cue-X.Y.Z-mac-x64.zip`, `cue-X.Y.Z-mac-arm64.zip`.
-   cue ships zips only (Squirrel.Mac installs from the zip), no dmg, as every earlier release.
+4. macOS: downloads the universal app (artifact `mac-universal-unsigned-app`), signs it with
+   `Developer ID Application: Mann Bellani (R5R3ZS54LV)` (every nested Mach-O file first, `whisper-server`
+   included, then the bundles, then the app; hardened runtime, secure timestamp,
+   `build-resources/entitlements.mac.plist`), notarizes it (`xcrun notarytool submit --keychain-profile
+   publik --wait`), staples it, checks it, and zips it (`ditto -c -k --sequesterRsrc --keepParent`):
+   `cue-X.Y.Z-mac-universal.zip`. cue ships zips only (Squirrel.Mac installs from the zip), no dmg.
 5. Uploads `cue-win-x64.exe`, the two AppImages and `SHA256SUMS.txt` to the draft.
 6. The feed: `scripts/publik-update-feed.cjs release --force` with the update key from the keychain (service
    `publik-update-key`, accounts `mann-private` and `mann-password`; the key goes to that process only and is
    never printed): `latest.yml`, `latest-mac.yml` and their `.sig`, with absolute GitHub URLs.
 7. Verify, from the draft: both feed signatures with the app's public key (key ID F5E0515C77912BD0); feed
    version, `publikApp` and URLs; sha512 and size of every feed file; `SHA256SUMS.txt`; the exe
-   ProductVersion and each mac app's Info.plist = X.Y.Z; codesign, the Developer ID, the hardened runtime,
+   ProductVersion and the mac app's Info.plist = X.Y.Z; `lipo -archs` = arm64 and x86_64 for the main
+   binary and for every file of `Resources/whisper-runtime`; codesign, the Developer ID, the hardened runtime,
    the designated requirement (the same as every release, so the TCC grants keep), the stapled ticket,
-   Gatekeeper ("Notarized Developer ID"); the publik app token in each mac app (as a hash, the same as in the
-   last release); the asset list; the repo CI (`ci.yml`) green on that commit.
+   Gatekeeper ("Notarized Developer ID"); each whisper runtime file signed with the Developer ID, the
+   hardened runtime and a secure timestamp; the publik app token in the mac app (as a hash, the same as in
+   the last release: its universal zip, or the arm64 zip of a release before the switch); the asset list;
+   the repo CI (`ci.yml`) green on that commit.
 8. Publish: public and "latest". Publishing creates the tag; `release.yml` then sees the files and builds
    nothing (the script checks that). Every public asset URL must answer 200.
 
@@ -134,6 +144,21 @@ release.
 
 A build made with the `dir` target (publik-build.yml) has no `resources/app-update.yml`; the app then
 writes the same small file in its own folder (`publik-app-update.yml` in the user data folder).
+
+The publik listing must link the one mac file, `cue-X.Y.Z-mac-universal.zip`, for every Mac (Apple silicon
+and Intel). There is no per-CPU mac file any more.
+
+## Windows signing
+
+`publik-build.yml` signs the Windows files with Azure Artifact Signing (formerly Trusted Signing), the
+pattern of Iris, ONLY when all six repo secrets exist: `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET`,
+`AZURE_TENANT_ID`, `AZURE_SIGNING_ENDPOINT`, `AZURE_SIGNING_ACCOUNT`, `AZURE_SIGNING_PROFILE`. Without them
+(today) the installer is unsigned and the job stays green; with some but not all, the job warns and stays
+unsigned. With all six, the job installs `trusted-signing-cli` (`cargo install trusted-signing-cli --locked`)
+and `electron-builder.cjs` adds a sign hook (`scripts/win-azure-sign.js`): electron-builder signs `cue.exe`
+before the installer packs it, the uninstaller and `cue-win-x64.exe`; `scripts/after-pack.js` signs
+`whisper-server.exe` and its DLLs. A step then checks every one of them with `Get-AuthenticodeSignature`.
+The signing happens before the upload, so the release script makes `latest.yml` from the signed installer.
 
 ## Live update proof
 
@@ -196,8 +221,8 @@ Every installed app trusts only the keys in `PUBLIK_UPDATE_PUBLIC_KEYS` (`publik
 
 Users who skip the transition release cannot verify feeds that the new key signs. They must install
 again by hand. If the old private key leaks, do the same steps at once. Until users have the new list,
-a leaked key lets an attacker sign a feed. On Windows the installer is not code-signed, so the key is
-the only protection there. On macOS, Squirrel.Mac still requires the Developer ID signature.
+a leaked key lets an attacker sign a feed. On Windows the installer is code-signed only when the Azure
+secrets exist ("Windows signing"); without them the key is the only protection there. On macOS, Squirrel.Mac still requires the Developer ID signature.
 
 ## Test builds and the proof
 

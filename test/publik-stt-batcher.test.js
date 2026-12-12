@@ -78,5 +78,6 @@ test('main.js batches publik transcription and keeps listening through a passing
   const body = src.slice(start, src.indexOf('\n}\n', start));
   assert.match(body, /const passing = isPassingSttError\(err\);/);
   assert.match(src, /function isPassingSttError\(err\) \{\n  return Boolean\(err\) && \(err\.status === 429 \|\| !err\.status \|\| err\.status >= 500\);\n\}/);
-  assert.ok(body.indexOf('const passing') < body.indexOf('sttDisabled = true'), 'a passing publik error never switches transcription off');
+  // stopTranscriptionForGood() sets sttDisabled and tells the header (blind test r2 #44).
+  assert.ok(body.indexOf('const passing') < body.indexOf('stopTranscriptionForGood()'), 'a passing publik error never switches transcription off');
 });

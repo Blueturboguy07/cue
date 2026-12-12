@@ -136,7 +136,8 @@ function answerCode() {
   ];
   const follow = rendererSrc.indexOf('  // ---- follow the answer');
   if (follow > -1) parts.push(rendererSrc.slice(follow, rendererSrc.indexOf('\n  let busyFailsafe', follow)));
-  const start = rendererSrc.indexOf("  cue.on('llm:start'");
+  // From the answer-block helper (and the resumed-answers handler) through the llm:* handlers.
+  const start = rendererSrc.indexOf('  // A "Copy" button under each finished answer');
   const end = rendererSrc.indexOf("  cue.on('transcript'", start);
   assert.ok(start > -1 && end > start, 'llm handlers not found');
   parts.push(rendererSrc.slice(start, end));
@@ -152,7 +153,7 @@ function boot() {
     document: { createElement: dom.createElement, getElementById: () => null },
     cue: { on: (ch, fn) => { handlers[ch] = fn; } },
     requestAnimationFrame: (fn) => { frames.push(fn); return frames.length; },
-    setBusy: () => {}, onAnswerActivity: () => {}, showStatus: () => {}, showPublikCard: () => {},
+    setBusy: () => {}, onAnswerActivity: () => {}, showStatus: () => {}, showPublikCard: () => {}, clearExample: () => {},
     publikActionButton: () => null,
     Date
   });
@@ -247,4 +248,19 @@ test('a small scroll that stays within 40 px of the end keeps the follow, and cu
   assert.equal(hiddenBelow(), 0, 'still following after a 30 px nudge');
   fire('llm:done'); flush();
   assert.equal(hiddenBelow(), 0);
+});
+
+// Blind test r2 #10 / r2b #7: after a reopen the answers of the resumed meeting come back into the panel.
+test('answers of a resumed meeting are put back in the panel, after the answers already there', () => {
+  const { fire, m } = boot();
+  const before = m.children.length;
+  fire('answers:restore', { answers: [
+    { ts: 1, mode: 'say', userBubble: 'What should I say?', text: 'Say **this**.' },
+    { ts: 2, mode: 'recap', userBubble: 'Recap', text: '' } // empty: skipped
+  ] });
+  assert.equal(m.children.length, before + 1);
+  const last = m.children[m.children.length - 1];
+  const ai = last.children.find((c) => /ai-text/.test(c.className));
+  assert.equal(ai.dataset.raw, 'Say **this**.');
+  assert.match(ai.innerHTML, /<strong>this<\/strong>/);
 });

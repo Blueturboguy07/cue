@@ -5,6 +5,10 @@
   const $ = (s) => document.querySelector(s);
   const isWindows = cue.platform === 'win32';
   const isMac = cue.platform === 'darwin';
+  const isLinux = cue.platform === 'linux';
+  // Shortcut hints: ⌘ on a Mac, Ctrl on Windows and Linux (blind test r2 #13: Linux showed ⌘ keys).
+  const ctrlKeys = !isMac;
+  document.documentElement.classList.add(`platform-${cue.platform}`);
 
   // Exiting must work before settings or provider setup has completed.
   const quitButton = $('#quit-btn');
@@ -62,9 +66,12 @@
     const lines = text.split('\n');
     let html = '', inCode = false, inList = false, buf = [];
     const flushP = () => { if (buf.length) { html += '<p>' + inline(buf.join(' ')) + '</p>'; buf = []; } };
+    // Bold, then italics (*a* or _a_), so no raw "*" marks show (blind test r2 #37, r2b #24).
     const inline = (s) => esc(s)
       .replace(/`([^`]+)`/g, '<code>$1</code>')
-      .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+      .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+      .replace(/(^|[^*\w])\*(?!\s)([^*\n]+?)\*(?![*\w])/g, '$1<em>$2</em>')
+      .replace(/(^|[^_\w])_(?!\s)([^_\n]+?)_(?![_\w])/g, '$1<em>$2</em>');
     for (const raw of lines) {
       const line = raw;
       if (/^```/.test(line.trim())) {
@@ -73,6 +80,8 @@
         continue;
       }
       if (inCode) { html += esc(line) + '\n'; continue; }
+      // "# Title" to "###### Title": a bold heading line, never raw "#" marks (blind test r2 #37, r2b #24).
+      if (/^\s*#{1,6}\s+\S/.test(line)) { flushP(); if (inList) { html += '</ul>'; inList = false; } html += '<p class="md-h">' + inline(line.replace(/^\s*#{1,6}\s+/, '').replace(/\s+#+\s*$/, '')) + '</p>'; continue; }
       if (/^\s*[-*]\s+/.test(line)) { flushP(); if (!inList) { html += '<ul>'; inList = true; } html += '<li>' + inline(line.replace(/^\s*[-*]\s+/, '')) + '</li>'; continue; }
       if (line.trim() === '') { flushP(); if (inList) { html += '</ul>'; inList = false; } continue; }
       buf.push(line.trim());
@@ -140,6 +149,7 @@
     if (!aiEl) return;
     const raw = aiEl.dataset.raw || '';
     aiEl.innerHTML = renderMarkdown(raw);
+    addCopyButton(aiEl);
     aiEl = null; caretEl = null;
     scrollAnswerToEnd(); // the final text (or the honest message) can be taller
   }
@@ -488,7 +498,7 @@
     
     // FIX #10: Show undo hint when explicitly cleared
     if (showUndoHint && hadContent) {
-      const undoHint = isWindows ? 'Ctrl+Z to undo' : '⌘Z to undo';
+      const undoHint = ctrlKeys ? 'Ctrl+Z to undo' : '⌘Z to undo';
       showToast(`Cleared · ${undoHint}`, 2000);
     }
   }
@@ -608,7 +618,7 @@
   // FIX #4: Add tooltip with keyboard shortcuts to send button
   const sendBtn = document.getElementById('send-btn');
   if (sendBtn) {
-    const forceKey = isWindows ? 'Ctrl+Shift+A' : '⌘⇧A';
+    const forceKey = ctrlKeys ? 'Ctrl+Shift+A' : '⌘⇧A';
     sendBtn.title = `Send · ${forceKey} to force answer`;
   }
 
@@ -841,7 +851,13 @@
     // call. Default to staying invisible; the user opts in in Settings > Audio.
     if (isMac && !(settings && settings.meetingAudio)) {
       cue.log('system audio: meeting audio is off on macOS -- no display-capture session opened');
-      showStatus('Meeting audio is off, so cue stays invisible. macOS shows a screen-recording indicator whenever an app captures system audio; turn Meeting audio on in Settings \u203a Audio if you want the other side transcribed.');
+      // With a button, the note stays 30 s (and while the pointer is on the panel), and one click turns it on
+      // (blind test r2b #5: the note was gone in 4 to 8 s and most people never turned it on).
+      const turnOn = document.createElement('button');
+      turnOn.textContent = 'Turn Meeting audio on';
+      turnOn.dataset.kind = 'meeting-audio';
+      turnOn.addEventListener('click', () => { setMeetingAudio(true); const el = document.getElementById('cue-status'); if (el) el.classList.remove('show'); });
+      showStatus('Meeting audio is off: cue hears only your microphone, not the other people in the call. While it is on, macOS shows its screen-recording indicator.', turnOn);
       return;
     }
     sysStarting = true;
@@ -899,6 +915,15 @@
       sysStarting = false;
     }
   }
+  // Meeting audio on or off. It is saved at once, and during a session it starts or stops at once (blind test
+  // r2b #10: it changed only at the next Start session, so the call's other side was never captured). Called
+  // from a click: getDisplayMedia needs that gesture.
+  async function setMeetingAudio(on) {
+    settings.meetingAudio = !!on;
+    try { await cue.settingsSet({ meetingAudio: !!on }); } catch (_) { /* the Settings sheet saves it again */ }
+    if (!$('#stop-btn').classList.contains('active')) return;
+    if (on) { try { await startSystemAudio(); } catch (_) { /* startSystemAudio says why */ } } else stopSystemAudio();
+  }
   function stopSystemAudio() {
     if (sysWorklet) {
       if (sysWorklet._legacy) {
@@ -939,6 +964,7 @@
     batch: 'Transcription running',
     local: 'Transcription running',
     stopping: 'Stopping transcription…',
+    stopped: 'Transcription stopped',
     error: 'Transcription error'
   };
 
@@ -1168,9 +1194,18 @@
     }
   }
   
+  // The last line cue heard stays in the panel during a session (blind test r2 #43: with batch transcription
+  // the panel showed nothing from the call; the words were only behind "Transcription history").
+  function showHeardLine(channel, text) {
+    if (!$('#stop-btn').classList.contains('active')) return;
+    const el = getOrCreateInterimEl();
+    el.textContent = `${channel === 'them' ? 'Them' : 'You'}: ${text}`;
+    el.classList.add('show', 'heard');
+  }
   cue.on('stt:interim', ({ channel, text }) => {
     setLiveDotState('transcribing');
     const el = getOrCreateInterimEl();
+    el.classList.remove('heard');
     const label = channel === 'them' ? 'Them' : 'You';
     el.textContent = `${label}: ${text}`;
     el.classList.add('show');
@@ -1183,8 +1218,9 @@
   });
   cue.on('stt:final', ({ channel, text }) => {
     setLiveDotState('idle');
-    // Clear interim when we get a final
-    if (interimEl) { interimEl.textContent = ''; interimEl.classList.remove('show'); }
+    // The final line replaces the interim one and stays until the next line
+    if (text) showHeardLine(channel, text);
+    else if (interimEl) { interimEl.textContent = ''; interimEl.classList.remove('show'); }
     clearTranscriptInterim();
     clearInputInterim(); // FIX #12: Clear interim text from input area
     // sidebar: the final turn is added via the 'transcript' event below
@@ -1209,6 +1245,9 @@
       return;
     }
     if (status === 'connected') setSttState('streaming');
+    // Transcription stopped for good (balance, key, provider): the session goes on, the words do not.
+    if (status === 'stopped') { setSttState('stopped'); setLiveDotState('off'); }
+    if (status === 'resumed' && sttState === 'stopped') { setSttState('batch'); setLiveDotState('idle'); }
   });
   cue.on('vad:state', ({ channel, speaking }) => {
     setLiveDotState(speaking ? 'speaking' : 'idle');
@@ -1218,7 +1257,25 @@
     const title = last && last.caption ? last.caption.split('\n')[0].slice(0, 80) : 'Slide ' + count;
     showToast(`Slide ${count} captured · ${title}`, 3000);
   });
-  cue.on('llm:start', ({ userBubble, small, category }) => {
+  // A "Copy" button under each finished answer (blind test r2b #25: no way to copy an answer, the recap or
+  // the email). It copies the answer's own text through main (the clipboard needs no page permission there).
+  function addCopyButton(el) {
+    const group = el && el.parentNode;
+    if (!group || !(el.dataset.raw || '').trim()) return;
+    const btn = document.createElement('button');
+    btn.className = 'ai-copy';
+    btn.textContent = 'Copy';
+    btn.title = 'Copy this answer';
+    btn.addEventListener('click', () => {
+      // The text as shown (no "#" or "*" marks), so it pastes cleanly into an email.
+      cue.copyText(((typeof el.innerText === 'string' && el.innerText) || el.dataset.raw || '').trim());
+      btn.textContent = 'Copied';
+      setTimeout(() => { btn.textContent = 'Copy'; }, 1500);
+    });
+    group.appendChild(btn);
+  }
+  // One answer block: time, the question bubble, the category pill. The oldest block goes past MAX_RESPONSES.
+  function newResponseGroup({ userBubble, category, ts }) {
     responseCount++;
     if (responseCount > MAX_RESPONSES) {
       const oldest = messages.querySelector('.response-group');
@@ -1229,7 +1286,7 @@
     group.className = 'response-group';
     const sep = document.createElement('div');
     sep.className = 'response-sep';
-    sep.textContent = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    sep.textContent = new Date(ts || Date.now()).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
     group.appendChild(sep);
     if (userBubble) {
       const b = document.createElement('div');
@@ -1243,6 +1300,30 @@
       pill.textContent = category.charAt(0).toUpperCase() + category.slice(1);
       group.appendChild(pill);
     }
+    return group;
+  }
+  // The answers of a meeting resumed at launch (blind test r2 #10: they were lost while cue said "Resumed").
+  cue.on('answers:restore', ({ answers }) => {
+    const list = (answers || []).filter((a) => a && typeof a.text === 'string' && a.text.trim());
+    if (!list.length) return;
+    clearExample();
+    for (const a of list) {
+      const group = newResponseGroup(a);
+      const el = document.createElement('div');
+      el.className = 'ai-text' + (a.small ? ' small' : '');
+      el.dataset.raw = a.text;
+      el.innerHTML = renderMarkdown(a.text);
+      group.appendChild(el);
+      messages.appendChild(group);
+      addCopyButton(el);
+    }
+    // The start of the last answer in view, not its end (blind test r2 #34).
+    const last = messages.lastElementChild;
+    messages.scrollTop = last ? Math.max(0, last.offsetTop - messages.offsetTop) : messages.scrollHeight;
+  });
+  cue.on('llm:start', ({ userBubble, small, category }) => {
+    clearExample(); // the first real answer takes the example's place
+    const group = newResponseGroup({ userBubble, category });
     aiEl = document.createElement('div');
     aiEl.className = 'ai-text' + (small ? ' small' : '');
     aiEl.dataset.raw = '';
@@ -1284,6 +1365,7 @@
   cue.on('transcript', ({ channel, text }) => {
     if (!text || text.trim().length < 2 || /^[?!.,;:\-…]+$/.test(text.trim())) return;
     appendTranscriptHistoryTurn(channel, text, false);
+    showHeardLine(channel, text.trim());
     // Auto-fill the input box with Them (interviewer) speech
     if (channel === 'them') {
       cancelSoftClear(); // Interviewer is speaking, cancel any pending clear
@@ -1325,7 +1407,13 @@
     el.dataset.actions = buttons.map((b) => b.dataset.kind || '').join(' ');
     el.classList.add('show');
     clearTimeout(statusTimer);
-    statusTimer = setTimeout(() => el.classList.remove('show'), buttons.length ? 30000 : 11000);
+    // It never closes under the pointer: closing moves the buttons below it up, so a click meant for one
+    // landed on another (blind test r2 #45, r2b #20). While the pointer is over the panel it stays.
+    const hide = () => {
+      if (document.querySelector('#panel:hover')) { statusTimer = setTimeout(hide, 1500); return; }
+      el.classList.remove('show');
+    };
+    statusTimer = setTimeout(hide, buttons.length ? 30000 : 11000);
   }
   // A toast that asked for Reconnect, a sign-in or a switch is stale once
   // publik is selected and its key is live again (smoke test v0.2.8: the old
@@ -1810,7 +1898,7 @@
     if (meetingAudioNote) {
       meetingAudioNote.textContent = isMac
         ? 'macOS can only capture system audio through a screen-capture session. While this is on, the menu bar shows the screen-recording indicator and Control Center lists cue under \u201cCurrently Sharing\u201d \u2014 visible to everyone you screen-share with. Off by default; your microphone, screen capture and answers are unaffected.'
-        : 'Transcribes the other participants alongside your microphone. This platform\u2019s loopback capture shows no recording indicator.';
+        : 'cue also transcribes the other people in the call, not only your microphone. No recording indicator shows for it.';
     }
     document.querySelectorAll('#stt-provider-seg button').forEach((button) => {
       button.classList.toggle('on', button.dataset.sttProvider === (settings.sttProvider || 'auto'));
@@ -1901,10 +1989,11 @@
     document.querySelectorAll('#minimax-region-seg button').forEach((x) => x.classList.toggle('on', x === b));
   }));
   document.querySelectorAll('#meeting-audio-seg button').forEach((button) => button.addEventListener('click', () => {
-    settings.meetingAudio = button.dataset.meetingAudio === 'on';
+    const on = button.dataset.meetingAudio === 'on';
     document.querySelectorAll('#meeting-audio-seg button').forEach((candidate) => {
       candidate.classList.toggle('on', candidate === button);
     });
+    if (on !== !!settings.meetingAudio) setMeetingAudio(on);
   }));
 
   document.querySelectorAll('#stt-provider-seg button').forEach((button) => button.addEventListener('click', () => {
@@ -1958,10 +2047,11 @@
       const runtimeBadge = $('#whisper-runtime-status');
       runtimeBadge.classList.toggle('ready', whisperOverview.runtime.available);
       runtimeBadge.classList.toggle('error', !whisperOverview.runtime.available);
-      runtimeBadge.textContent = whisperOverview.runtime.available
-        ? `Ready · v${whisperOverview.runtime.version} · ${whisperOverview.runtime.target}`
-        : 'Not prepared';
-      runtimeBadge.title = whisperOverview.runtime.message || '';
+      // Plain words (blind test r2 #41, r2b #28): the version and the platform stay in the tooltip.
+      runtimeBadge.textContent = whisperOverview.runtime.available ? 'Ready' : 'Not in this download';
+      runtimeBadge.title = whisperOverview.runtime.available
+        ? `whisper.cpp v${whisperOverview.runtime.version} · ${whisperOverview.runtime.target}`
+        : (whisperOverview.runtime.message || '');
 
       const select = $('#whisper-model');
       select.innerHTML = '';
@@ -1977,7 +2067,7 @@
       settings.localWhisper.modelId = select.value;
       status.textContent = whisperOverview.runtime.available
         ? 'Model files are verified before they can be loaded.'
-        : whisperOverview.runtime.message;
+        : 'Local transcription is not part of this download. Auto, OpenAI and Custom work without it.';
       renderWhisperModelState();
     } catch (error) {
       status.textContent = `Could not load local model information: ${error.message}`;
@@ -2126,15 +2216,23 @@
 
   // ---- example conversation (matches the reference screenshot) ------------
   function showExample() {
+    // Real answers (a resumed meeting's) are never wiped for the example.
+    if (messages.querySelector('.response-group')) return;
     clearMessages();
+    // Labelled, so nobody reads it as an answer about their own call (blind test r2 #29, r2b #19).
+    const label = document.createElement('div');
+    label.className = 'example-label';
+    label.textContent = 'Example — your answers show here';
+    messages.appendChild(label);
     addUserBubble('What should I say?');
     const ai = document.createElement('div');
     ai.className = 'ai-text';
     ai.textContent = '“A discounted cash flow model values a company by projecting future free cash flows and discounting them to present value using the weighted average cost of capital.”';
     messages.appendChild(ai);
     // Marked so the sign-in prompt can take its place (renderSetupCta).
-    messages.querySelectorAll('.user-bubble, .ai-text').forEach((el) => el.classList.add('is-example'));
+    messages.querySelectorAll('.example-label, .user-bubble, .ai-text').forEach((el) => el.classList.add('is-example'));
   }
+  function clearExample() { messages.querySelectorAll('.is-example').forEach((node) => node.remove()); }
 
   // ---- global keys -------------------------------------------------------
   document.addEventListener('keydown', (e) => {
@@ -2153,14 +2251,41 @@
   let ignoring = null;
   let draggingWindow = false;
   function setIgnore(v) { if (v !== ignoring) { ignoring = v; cue.setIgnoreMouse(v); } }
-  document.addEventListener('mousemove', (e) => {
+  function pointerAt(x, y) {
     // The window trails the cursor while dragging; going click-through then would drop the release.
     if (draggingWindow) return;
-    const el = document.elementFromPoint(e.clientX, e.clientY);
+    const el = document.elementFromPoint(x, y);
     const overUI = !!(el && el.closest && el.closest('#toolbar, #panel-wrap, #transcript-sidebar, #settings-scrim, #onboard-scrim, #consent-scrim, #update-scrim'));
     setIgnore(!overUI);
-  });
+  }
+  document.addEventListener('mousemove', (e) => pointerAt(e.clientX, e.clientY));
+  // While the window ignores the mouse, main reports the pointer (main.js startCursorWatch): Linux forwards no
+  // mouse moves to a click-through window, and Windows stopped forwarding them after a relaunch.
+  cue.on('cursor:point', (p) => { if (p && ignoring) pointerAt(p.x, p.y); });
   setIgnore(true); // start fully click-through; hovering the panel re-enables it
+
+  // Linux: the window is shaped to cue's own UI (main.js window:shape), so the screen behind gets every click
+  // outside it. The shape follows the UI: panels that open or close, the sidebar, the setup and settings sheets.
+  if (cue.platform === 'linux') {
+    const SHAPE_PARTS = '#toolbar, #opacity-popover, #panel-wrap, #transcript-sidebar, #settings-scrim, #onboard-scrim, #consent-scrim, #update-scrim';
+    let lastShape = '';
+    const updateShape = () => {
+      const rects = [];
+      for (const el of document.querySelectorAll(SHAPE_PARTS)) {
+        const style = getComputedStyle(el);
+        if (style.display === 'none' || style.visibility === 'hidden') continue;
+        const r = el.getBoundingClientRect();
+        if (r.width < 1 || r.height < 1) continue;
+        const x = Math.max(0, Math.floor(r.left) - 2), y = Math.max(0, Math.floor(r.top) - 2);
+        rects.push({ x, y, width: Math.ceil(r.right) + 2 - x, height: Math.ceil(r.bottom) + 2 - y });
+      }
+      const key = JSON.stringify(rects);
+      if (key !== lastShape) { lastShape = key; cue.setWindowShape(rects); }
+    };
+    updateShape();
+    setInterval(updateShape, 150);
+    window.addEventListener('resize', updateShape);
+  }
 
   // ---- window drag: press anywhere on the toolbar that isn't a control ----
   const toolbar = $('#toolbar');
@@ -2279,14 +2404,45 @@
         { label: 'Open Microphone settings', action: () => cue.openPane('x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone') },
         { label: 'Open Screen Recording settings', action: () => cue.openPane('x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture') }
       ];
-  const assistShortcut = isWindows ? '<span class="kbd">Ctrl</span><span class="kbd">⇧</span><span class="kbd">↵</span>' : '<span class="kbd">⌘</span><span class="kbd">⇧</span><span class="kbd">↵</span>';
-  const sayShortcut = isWindows ? '<span class="kbd">Ctrl</span> <span class="kbd">↵</span>' : '<span class="kbd">⌘</span> <span class="kbd">↵</span>';
-  const quitShortcut = isWindows ? '<span class="kbd">Ctrl</span><span class="kbd">⇧</span><span class="kbd">X</span>' : '<span class="kbd">⌘</span><span class="kbd">⇧</span><span class="kbd">X</span>';
+  const assistShortcut = ctrlKeys ? '<span class="kbd">Ctrl</span><span class="kbd">⇧</span><span class="kbd">↵</span>' : '<span class="kbd">⌘</span><span class="kbd">⇧</span><span class="kbd">↵</span>';
+  const sayShortcut = ctrlKeys ? '<span class="kbd">Ctrl</span> <span class="kbd">↵</span>' : '<span class="kbd">⌘</span> <span class="kbd">↵</span>';
+  const quitShortcut = ctrlKeys ? '<span class="kbd">Ctrl</span><span class="kbd">⇧</span><span class="kbd">X</span>' : '<span class="kbd">⌘</span><span class="kbd">⇧</span><span class="kbd">X</span>';
+  // The macOS setup step (see boot). Each button says its result on itself.
+  function macSetupStep() {
+    return {
+      icon: '🔐',
+      title: 'Screen check and meeting audio',
+      permissions: true,
+      body: 'cue has the Microphone and Screen Recording permissions.' +
+        '<ul><li><strong>Screen check.</strong> The first time cue looks at your screen, macOS can ask once more: ' +
+        '“cue is requesting to bypass the system private window picker…”. That is the same screen access. ' +
+        'Click <strong>Check screen access</strong> to get that question now, not during a call, and press Allow.</li>' +
+        '<li><strong>Meeting audio</strong> lets cue hear the other people in a call. While it is on, macOS shows its ' +
+        'screen-recording indicator in the menu bar, and people who see your shared screen can see it. ' +
+        'With it off, cue hears only your microphone.</li></ul>',
+      buttons: [
+        { label: 'Check screen access', action: async (e) => {
+          const btn = e.currentTarget; btn.disabled = true; btn.textContent = 'Checking…';
+          const r = await cue.checkScreen().catch(() => ({ ok: false }));
+          btn.disabled = false;
+          btn.textContent = r && r.ok ? 'Screen access works ✓' : 'No screen access yet. Check again';
+        } },
+        { get label() { return settings && settings.meetingAudio ? 'Meeting audio is on ✓' : 'Turn Meeting audio on'; }, action: async (e) => {
+          const btn = e.currentTarget;
+          const on = !(settings && settings.meetingAudio);
+          await setMeetingAudio(on);
+          btn.textContent = on ? 'Meeting audio is on ✓' : 'Turn Meeting audio on';
+        } }
+      ]
+    };
+  }
   const OB_STEPS = [
     {
       icon: '👋',
       title: 'Welcome to cue',
-      body: 'cue is a private AI copilot that floats over your screen. It can see your screen, hear your meetings, and help you answer questions – while staying hidden from screen shares.',
+      body: isLinux
+        ? 'cue is a private AI copilot that floats over your screen. It can see your screen, hear your meetings, and help you answer questions. On Linux, screen shares show cue.'
+        : 'cue is a private AI copilot that floats over your screen. It can see your screen, hear your meetings, and help you answer questions – while staying hidden from screen shares.',
       welcome: true
     },
     {
@@ -2322,7 +2478,11 @@
   // under the buttons (smoke test v0.2.8: at 3 s a new user saw only a
   // welcome card, and the sign-in was on step 3 of 4). Opened as a dialog
   // (Settings, the overlay) it keeps its own title and full text.
-  const WELCOME_SUB = 'A private AI copilot over your screen. It sees your screen, hears your meetings, and stays hidden from screen shares.';
+  // Linux has no way to keep a window out of a screen share (main.js skips setContentProtection), so the line
+  // says what is true there (blind test r2 #12).
+  const WELCOME_SUB = isLinux
+    ? 'A private AI copilot over your screen. It sees your screen and hears your meetings. On Linux, screen shares show cue.'
+    : 'A private AI copilot over your screen. It sees your screen, hears your meetings, and stays hidden from screen shares.';
   function publikStep() {
     const c = publikState.copy.disclosure;
     // Already signed in (the guide reopened from the help icon): nothing to press.
@@ -2491,14 +2651,14 @@
     // R4: shortcut hints
     const sayHintEl = document.getElementById('say-shortcut-hint');
     const assistHintEl = document.getElementById('assist-shortcut-hint');
-    if (sayHintEl) sayHintEl.textContent = isWindows ? 'Ctrl+↵' : '⌘↵';
-    if (assistHintEl) assistHintEl.textContent = isWindows ? 'Ctrl+Shift+↵' : '⌘⇧↵';
+    if (sayHintEl) sayHintEl.textContent = ctrlKeys ? 'Ctrl+↵' : '⌘↵';
+    if (assistHintEl) assistHintEl.textContent = ctrlKeys ? 'Ctrl+Shift+↵' : '⌘⇧↵';
     const sayBtn = document.querySelector('.act[data-mode="say"]');
     const assistBtn = document.querySelector('.act[data-mode="assist"]');
-    if (sayBtn) sayBtn.title = isWindows
+    if (sayBtn) sayBtn.title = ctrlKeys
       ? 'Suggests what to say next based on the conversation (Ctrl+Enter)'
       : 'Suggests what to say next based on the conversation (⌘↵)';
-    if (assistBtn) assistBtn.title = isWindows
+    if (assistBtn) assistBtn.title = ctrlKeys
       ? 'Scans your screen and conversation to decide what you need (Ctrl+Shift+Enter)'
       : 'Scans your screen and conversation to decide what you need (⌘⇧↵)';
 
@@ -2508,12 +2668,21 @@
     // ms-settings:privacy-screenrecorder only exists on Windows 11.
     // On Windows 10, screen capture needs no permission — so replace the button
     // with a more helpful note instead of an invalid settings link.
-    if (isWindows && platformInfo.winBuild > 0 && platformInfo.winBuild < 22000) {
-      // Windows 10: update the onboarding screen recording button to be more helpful
+    // Windows has no screen recording switch for a desktop app (blind test r2 #19: the button did nothing on
+    // Windows 11 too), so the step asks only for the microphone.
+    if (isWindows) {
       const ob = OB_STEPS.find((st) => st.permissions);
       ob.buttons = ob.buttons.filter((b) => !b.label.toLowerCase().includes('screen'));
-      ob.body = 'cue needs microphone permission to hear you. Click the button below to open Windows microphone settings and allow cue.<br><br><strong>Screen capture works automatically on Windows 10</strong> — no additional permission needed.<ul><li><strong>Microphone</strong> — to hear you</li><li><strong>Screen recording</strong> — works automatically on Windows 10</li></ul><span class="ob-fine">You can also do this later in Windows Settings.</span>';
+      ob.body = 'cue needs microphone permission to hear you. Click the button below to open Windows microphone settings and allow cue.<br><br><strong>Screen capture works automatically on Windows</strong> — no additional permission needed.<ul><li><strong>Microphone</strong> — to hear you</li><li><strong>Screen</strong> — works automatically</li></ul><span class="ob-fine">You can also do this later in Windows Settings.</span>';
     }
+    // Linux has no permission switches for the microphone or the screen, and the macOS step had dead buttons
+    // there (blind test r2 #13): no permission step on Linux.
+    if (isLinux) OB_STEPS.splice(OB_STEPS.findIndex((st) => st.permissions), 1);
+    // macOS: cue opens only after both permissions are on (the permission window before it), so asking for them
+    // again had no use (blind test r2b #27). The step now asks the two things that were missing: the macOS
+    // "private window picker" box, which came in the middle of a call (r2b #9), and Meeting audio, which was off
+    // with no question (r2b #5).
+    if (isMac) OB_STEPS.splice(OB_STEPS.findIndex((st) => st.permissions), 1, macSetupStep());
 
     smartBtn.classList.toggle('on', !!settings.smart);
     // Nothing can answer yet → the "Sign in with publik" prompt instead of the
@@ -2523,7 +2692,7 @@
     updateSendButtonState(); // Initialize send button state
 
     // Fix placeholder shortcut hint to match platform
-    if (isWindows) {
+    if (ctrlKeys) {
       placeholder.innerHTML = 'Ask about your screen or conversation, or <span class="keycap">Ctrl</span><span class="keycap">⇧</span><span class="keycap">⏎</span> for Smart assist';
     }
 

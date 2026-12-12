@@ -45,9 +45,10 @@ test('the provider is labelled "publik API", never "Custom" or a vendor name', (
   assert.match(publik.COPY.cost, /Most people spend under \$2 a month/);
   assert.match(publik.COPY.disclosure.cost, /priced per use at 50% of the model's published list price/);
   assert.match(publik.COPY.disclosure.cost, /Most people spend under \$2 a month/);
-  // Policy 0059: a new install holds $0.00; the one free thing is $0.05 when this
-  // computer is linked, once. The sheet never promises use before that.
+  // A new install holds $0.00. The link credit pays nothing today (owner, Dec 12), so no text names an amount
+  // or free use for a link: the sheet states only what is true in every case.
   assert.match(publik.COPY.disclosure.cost, /A new computer starts at \$0\.00\./);
-  assert.match(publik.COPY.disclosure.cost, /Linking this computer to your publik account gives \$0\.05 of free use, once\./);
+  assert.doesNotMatch(JSON.stringify(publik.COPY), /\$0\.05|\$0\.25|free use|first credit/i);
+  assert.doesNotMatch(publik.describeGatewayError({ status: 402, body: { type: 'insufficient_credit', available_micros: 0, claim_state: 'anonymous' } }).message, /\$0\.\d|free/i);
   assert.doesNotMatch(JSON.stringify(publik.COPY.disclosure), /start right away|without an account|free balance|free starter|starts with/i);
 });

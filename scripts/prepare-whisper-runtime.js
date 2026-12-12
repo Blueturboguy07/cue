@@ -176,6 +176,75 @@ function runCMake(argumentsList, workingDirectory) {
   });
 }
 
+/** The cmake options of one macOS slice of whisper-server (x86_64 or arm64).
+ *
+ * Every slice:
+ *   - BUILD_SHARED_LIBS=OFF: one static whisper-server. It loads only system libraries
+ *     (libSystem, libc++, Accelerate, Metal), so there is no dylib to bundle, sign or lipo.
+ *   - GGML_NATIVE=OFF: never tune for the CPU of the build machine (a GitHub arm64 runner).
+ *   - GGML_BLAS=OFF: ggml's BLAS backend calls Accelerate's new LAPACK interface
+ *     (cblas_sgemm$NEWLAPACK$ILP64), which exists only on macOS 13.3 and later. Below our
+ *     deployment target that symbol is weak and NULL, so the first large matrix multiply
+ *     on macOS 11 to 13.2 would crash. The CPU backend still uses Accelerate's vDSP
+ *     (GGML_ACCELERATE stays ON); vDSP is in every macOS we support.
+ *
+ * arm64 (Apple silicon): macOS 11.0, the first macOS on Apple silicon. Metal stays on, with
+ * the shader source embedded in the binary.
+ *
+ * x86_64 (Intel), built on the arm64 runner as a cross-build:
+ *   - macOS 10.15: the oldest macOS that Electron 33 (and so cue) runs on.
+ *   - Metal OFF: ggml's Metal kernels target Apple GPUs; on Intel and AMD GPUs they are slow
+ *     or unsupported. The CPU path is the safe one on an Intel Mac.
+ *   - SSE4.2, AVX and F16C ON; AVX2, FMA, BMI2 and AVX-512 OFF. The oldest Intel Macs that
+ *     run macOS 10.15 (2012 and 2013 models, the 2013 Mac Pro) have Ivy Bridge CPUs: they
+ *     have AVX and F16C but no AVX2, FMA or BMI2. An instruction the CPU lacks stops
+ *     whisper-server with SIGILL, so the slice uses only what every such Mac has. ggml's
+ *     runtime CPU variants (GGML_CPU_ALL_VARIANTS) need GGML_BACKEND_DL and shared
+ *     libraries, which give the x86_64 and arm64 apps different file sets: electron-builder
+ *     cannot merge those into one universal app. The cost is speed on newer Intel CPUs,
+ *     not correctness.
+ */
+function macCMakeOptions(sourceArchitecture) {
+  const common = [
+    '-DCMAKE_BUILD_TYPE=Release',
+    `-DCMAKE_OSX_ARCHITECTURES=${sourceArchitecture}`,
+    '-DBUILD_SHARED_LIBS=OFF',
+    '-DGGML_NATIVE=OFF',
+    '-DGGML_BLAS=OFF',
+    '-DGGML_ACCELERATE=ON',
+    '-DGGML_OPENMP=OFF',
+    '-DGGML_CCACHE=OFF',
+    '-DWHISPER_BUILD_TESTS=OFF',
+    '-DWHISPER_BUILD_EXAMPLES=ON',
+    '-DWHISPER_BUILD_SERVER=ON',
+    '-DWHISPER_BUILD_TOOLS=OFF'
+  ];
+  if (sourceArchitecture === 'arm64') {
+    return [
+      ...common,
+      '-DCMAKE_OSX_DEPLOYMENT_TARGET=11.0',
+      '-DGGML_METAL=ON',
+      '-DGGML_METAL_EMBED_LIBRARY=ON'
+    ];
+  }
+  if (sourceArchitecture === 'x86_64') {
+    return [
+      ...common,
+      '-DCMAKE_OSX_DEPLOYMENT_TARGET=10.15',
+      '-DGGML_METAL=OFF',
+      '-DGGML_SSE42=ON',
+      '-DGGML_AVX=ON',
+      '-DGGML_F16C=ON',
+      '-DGGML_AVX2=OFF',
+      '-DGGML_FMA=OFF',
+      '-DGGML_BMI2=OFF',
+      '-DGGML_AVX_VNNI=OFF',
+      '-DGGML_AVX512=OFF'
+    ];
+  }
+  throw new Error(`No macOS whisper.cpp build for the architecture ${sourceArchitecture}.`);
+}
+
 async function prepareMacTarget(target, temporaryDirectory, destinationDirectory) {
   if (process.platform !== 'darwin') {
     throw new Error(`The ${target.key} runtime must be compiled on macOS.`);
@@ -192,15 +261,7 @@ async function prepareMacTarget(target, temporaryDirectory, destinationDirectory
   runCMake([
     '-S', sourceDirectory,
     '-B', buildDirectory,
-    '-DCMAKE_BUILD_TYPE=Release',
-    `-DCMAKE_OSX_ARCHITECTURES=${target.sourceArchitecture}`,
-    '-DCMAKE_OSX_DEPLOYMENT_TARGET=11.0',
-    '-DBUILD_SHARED_LIBS=OFF',
-    '-DGGML_NATIVE=OFF',
-    '-DWHISPER_BUILD_TESTS=OFF',
-    '-DWHISPER_BUILD_EXAMPLES=ON',
-    '-DWHISPER_BUILD_SERVER=ON',
-    '-DWHISPER_BUILD_TOOLS=OFF'
+    ...macCMakeOptions(target.sourceArchitecture)
   ], temporaryDirectory);
   runCMake([
     '--build', buildDirectory,
@@ -213,12 +274,19 @@ async function prepareMacTarget(target, temporaryDirectory, destinationDirectory
   await copyRuntimeDependencies(path.dirname(executablePath), target.executable, destinationDirectory);
 }
 
+/** The build options a cached source build must match (null for a downloaded archive). */
+function expectedBuildOptions(target) {
+  return target.kind === 'source' ? macCMakeOptions(target.sourceArchitecture) : null;
+}
+
 async function hasCurrentRuntime(runtimeDirectory, target) {
   const executablePath = getRuntimeExecutablePath(runtimeDirectory, target.key.split('-')[0], target.key.split('-').slice(1).join('-'));
   try {
     const metadata = JSON.parse(await fs.promises.readFile(path.join(runtimeDirectory, RUNTIME_MANIFEST_FILENAME), 'utf8'));
     await fs.promises.access(executablePath, fs.constants.X_OK);
-    return metadata.version === WHISPER_CPP_VERSION && metadata.target === target.key;
+    // A source build made with other cmake options (an older version of this script) is built again.
+    return metadata.version === WHISPER_CPP_VERSION && metadata.target === target.key &&
+      JSON.stringify(metadata.build || null) === JSON.stringify(expectedBuildOptions(target));
   } catch {
     return false;
   }
@@ -250,10 +318,12 @@ async function prepareWhisperRuntime({
       } else {
         await prepareMacTarget(target, temporaryDirectory, preparedDirectory);
       }
+      const build = expectedBuildOptions(target);
       await fs.promises.writeFile(path.join(preparedDirectory, RUNTIME_MANIFEST_FILENAME), JSON.stringify({
         name: 'whisper.cpp',
         version: WHISPER_CPP_VERSION,
-        target: target.key
+        target: target.key,
+        ...(build ? { build } : {})
       }, null, 2));
       await replaceManagedDirectory(preparedDirectory, cachedRuntimeDirectory, cacheRoot);
     } finally {
@@ -292,5 +362,7 @@ module.exports = {
   prepareWhisperRuntime,
   assertSafeManagedDirectory,
   shouldCopyRuntimeEntry,
-  extractTarWithMaterializedLinks
+  extractTarWithMaterializedLinks,
+  macCMakeOptions,
+  RUNTIME_MANIFEST_FILENAME
 };

@@ -11,7 +11,7 @@
 //   ui.close();                              // the gate window goes away; open the app's window
 //
 // Closing the gate window before the gate resolves quits the app: there is no way past it.
-const { app, BrowserWindow, ipcMain, shell } = require("electron");
+const { app, BrowserWindow, ipcMain, shell, screen } = require("electron");
 const { join } = require("node:path");
 
 const PRELOAD = join(__dirname, "publik-gate-preload.cjs");
@@ -93,10 +93,26 @@ function withPopupSignIn(embedUrl) {
  * `show: false` keeps the view off screen (the proof script uses it). `modal: false` keeps the view above
  * `parent` without making it a sheet (the main window is an overlay).
  */
+/**
+ * A window size that fits the work area of the screen the pointer is on (blind test r2 #22: the 720 px view
+ * on a 1280 x 800 screen put "Skip for now" under the taskbar). `null` bounds: the wanted size.
+ */
+function fitToWorkArea(width, height, area) {
+  if (!area || !area.width || !area.height) return { width, height };
+  const MARGIN = 24;
+  const w = Math.max(320, Math.min(width, area.width - 2 * MARGIN));
+  const h = Math.max(400, Math.min(height, area.height - 2 * MARGIN));
+  return { width: w, height: h, x: Math.round(area.x + (area.width - w) / 2), y: Math.round(area.y + (area.height - h) / 2) };
+}
+function pointerWorkArea() {
+  try { return screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea; } catch { return null; }
+}
+
 function openSignInView(embedUrl, { parent = null, modal = true, show = true } = {}) {
   let outcome = "closed";
+  const area = pointerWorkArea();
   const view = new BrowserWindow({
-    ...(parent ? { parent, modal } : {}), width: 480, height: 720, minWidth: 380, minHeight: 520,
+    ...(parent ? { parent, modal } : {}), ...fitToWorkArea(480, 720, area), minWidth: 320, minHeight: 400,
     show: false, title: "Sign in with publik", autoHideMenuBar: true, minimizable: false, maximizable: false, fullscreenable: false,
     webPreferences: { partition: "publik-embed", contextIsolation: true, nodeIntegration: false, sandbox: true },
   });
@@ -109,7 +125,7 @@ function openSignInView(embedUrl, { parent = null, modal = true, show = true } =
     return {
       action: "allow",
       overrideBrowserWindowOptions: {
-        parent: view, modal: false, width: 500, height: 680, minWidth: 380, minHeight: 520,
+        parent: view, modal: false, ...fitToWorkArea(500, 680, area), minWidth: 320, minHeight: 400,
         title: "Sign in with publik", autoHideMenuBar: true, minimizable: false, maximizable: false, fullscreenable: false,
         webPreferences: { partition: "publik-embed", contextIsolation: true, nodeIntegration: false, sandbox: true },
       },
@@ -204,4 +220,4 @@ function electronGateUI({ appName = app.getName(), width = 480, height = 380 } =
   };
 }
 
-module.exports = { electronGateUI, openSignInView };
+module.exports = { electronGateUI, openSignInView, fitToWorkArea };

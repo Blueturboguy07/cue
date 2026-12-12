@@ -6,12 +6,16 @@
 #                   the tag is free (a DRAFT of this script for the same commit is resumed); the bump is in
 #                   package.json and package-lock.json (made, committed and pushed here if it is missing)
 #   2. CI build     publik-build.yml for this commit (an earlier green run of the same commit is reused):
-#                   the Windows installer, the two Linux AppImages and the two macOS apps, UNSIGNED
+#                   the Windows installer (signed in CI only when the Azure secrets exist), the Linux
+#                   AppImages and .deb files, and ONE universal macOS app (arm64 + x86_64) with the local
+#                   Whisper runtime, UNSIGNED (the CI job checked lipo, the runtime and a transcription on
+#                   both CPUs)
 #   3. draft        a DRAFT release vX.Y.Z for this commit
-#   4. macOS        per architecture: sign on this Mac with the keychain identity (inner code first,
-#                   hardened runtime, build-resources/entitlements.mac.plist), notarize
-#                   (notarytool, keychain profile "publik"), staple, check, zip (Squirrel.Mac installs from
-#                   the zip). cue ships zips only, no dmg, as every earlier release.
+#   4. macOS        the universal app: sign on this Mac with the keychain identity (every nested Mach-O
+#                   first, whisper-server included, then the bundles, then the app; hardened runtime,
+#                   secure timestamp, build-resources/entitlements.mac.plist), notarize (notarytool,
+#                   keychain profile "publik"), staple, check, zip as cue-X.Y.Z-mac-universal.zip
+#                   (Squirrel.Mac installs from the zip). cue ships zips only, no dmg.
 #   5. files        uploads every installer (the asset names of the last release) and SHA256SUMS.txt
 #   6. feed         latest.yml, latest-mac.yml and their .sig with absolute GitHub URLs, signed with the update
 #                   key from the keychain (service publik-update-key) by scripts/publik-update-feed.cjs
@@ -43,7 +47,11 @@ KEY_SERVICE=publik-update-key
 KEY_ID=F5E0515C77912BD0
 ENT=build-resources/entitlements.mac.plist
 EXPECTED_DR="identifier \"$BUNDLE_ID\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = $TEAM"
-ARCHES="x64 arm64"
+# One universal macOS app since blind test r2 (arm64 + x86_64). Releases up to 0.2.21 had an x64 and an
+# arm64 zip; the feed of a universal release names one zip, which electron-updater takes on both CPUs
+# (its name has no "arm64").
+ARCHES="universal"
+MAC_ARCHS_WANT="arm64 x86_64" # lipo -archs of the main binary and of every whisper runtime file, sorted
 
 say() { printf '%s\n' "$*"; }
 step() { printf '\n== %s\n' "$*"; }
@@ -81,8 +89,8 @@ trap cleanup EXIT
 
 WIN_EXE="$APP-win-x64.exe"
 mac_zip() { echo "$APP-$VERSION-mac-$1.zip"; }
-LINUX_FILES="$APP-$VERSION-linux-arm64.AppImage $APP-$VERSION-linux-x86_64.AppImage"
-INSTALLERS="$(mac_zip x64) $(mac_zip arm64) $WIN_EXE $LINUX_FILES"
+LINUX_FILES="$APP-$VERSION-linux-arm64.AppImage $APP-$VERSION-linux-x86_64.AppImage $APP-$VERSION-linux-amd64.deb $APP-$VERSION-linux-arm64.deb"
+INSTALLERS="$(for a in $ARCHES; do mac_zip "$a"; done | tr '\n' ' ')$WIN_EXE $LINUX_FILES"
 FEED_FILES="latest.yml latest.yml.sig latest-mac.yml latest-mac.yml.sig"
 ALL_ASSETS="$INSTALLERS SHA256SUMS.txt $FEED_FILES"
 
@@ -242,7 +250,7 @@ if [ -z "$REL_JSON" ]; then
   NOTES="$WORK/notes.md"
   if [ -n "$NOTES_FILE" ]; then cp "$NOTES_FILE" "$NOTES"; else
     { echo "## cue $VERSION"; echo; echo "Changes since $LAST_TAG:"; echo; git log --format='- %s' "$LAST_TAG..$SHA"; echo
-      echo "cue updates itself on macOS and Windows (docs/updates.md). Linux: download the AppImage from this page."; } > "$NOTES"
+      echo "cue updates itself on macOS and Windows (docs/updates.md). Linux: download the .deb (or the AppImage, which needs libfuse2) from this page."; } > "$NOTES"
   fi
   gh release create "$TAG" -R "$REPO" --draft --target "$SHA" --title "$APP $VERSION" --notes-file "$NOTES" >/dev/null
   ok "draft $TAG created for $SHA"
@@ -302,17 +310,40 @@ token_hash_local() {
     console.log((t.startsWith("pat_") ? "pat_" : "NOT-pat_") + " sha256:" + require("crypto").createHash("sha256").update(t).digest("hex").slice(0, 16) + " length:" + t.length);
   ' "$1/Contents/Resources/app/src/publik-build.json"
 }
-LAST_TOKEN="$(token_hash_remote "https://github.com/$REPO/releases/download/$LAST_TAG/$APP-$LAST_VERSION-mac-arm64.zip")"
+# The last release's mac zip: the universal one, or (releases up to 0.2.21) the arm64 one.
+LAST_ASSETS="$(gh release view "$LAST_TAG" -R "$REPO" --json assets --jq '.assets[].name')" || die "cannot read the files of $LAST_TAG"
+LAST_MAC_ZIP=""
+for n in "$APP-$LAST_VERSION-mac-universal.zip" "$APP-$LAST_VERSION-mac-arm64.zip"; do
+  grep -qxF "$n" <<<"$LAST_ASSETS" && { LAST_MAC_ZIP="$n"; break; }
+done
+[ -n "$LAST_MAC_ZIP" ] || die "$LAST_TAG has no universal or arm64 mac zip to read the app token from"
+LAST_TOKEN="$(token_hash_remote "https://github.com/$REPO/releases/download/$LAST_TAG/$LAST_MAC_ZIP")"
 say "publik app token of $LAST_TAG: $LAST_TOKEN"
 case "$LAST_TOKEN" in pat_*) ;; *) die "cannot read the app token of $LAST_TAG" ;; esac
 
+lipo_archs() { { lipo -archs "$1" 2>/dev/null || true; } | tr ' ' '\n' | sed '/^$/d' | LC_ALL=C sort | tr '\n' ' ' | sed 's/ $//'; }
 check_mac_app() { # <app> <arch>: every check of a final macOS app; returns 1 on a failure
-  local app="$1" arch="$2" lipo_want fails=0 v dv dr gk tok
-  lipo_want="$arch"; [ "$arch" = x64 ] && lipo_want=x86_64
+  local app="$1" arch="$2" lipo_want fails=0 v dv dr gk tok rt f fdv
+  case "$arch" in universal) lipo_want="$MAC_ARCHS_WANT" ;; x64) lipo_want=x86_64 ;; *) lipo_want="$arch" ;; esac
   v="$(plist "$app" CFBundleShortVersionString)"
   [ "$v" = "$VERSION" ] && ok "$arch: Info.plist CFBundleShortVersionString $v" || { bad "$arch: Info.plist version $v, not $VERSION"; fails=1; }
   [ "$(plist "$app" CFBundleIdentifier)" = "$BUNDLE_ID" ] && ok "$arch: bundle ID $BUNDLE_ID" || { bad "$arch: bundle ID"; fails=1; }
-  [ "$(lipo -archs "$app/Contents/MacOS/$APP")" = "$lipo_want" ] && ok "$arch: lipo $lipo_want" || { bad "$arch: lipo $(lipo -archs "$app/Contents/MacOS/$APP")"; fails=1; }
+  [ "$(lipo_archs "$app/Contents/MacOS/$APP")" = "$lipo_want" ] && ok "$arch: lipo $lipo_want (main binary)" || { bad "$arch: lipo $(lipo_archs "$app/Contents/MacOS/$APP") (main binary), want $lipo_want"; fails=1; }
+  # The local Whisper runtime (blind test r2: "local transcription cannot run"). Resources/ is not a
+  # nested-code folder, so codesign --verify --deep does not look at it: check each Mach-O file here.
+  rt="$app/Contents/Resources/whisper-runtime"
+  if [ -x "$rt/whisper-server" ]; then
+    for f in "$rt"/*; do
+      [ -f "$f" ] && [ ! -L "$f" ] || continue
+      case "$(file -b "$f")" in *Mach-O*) ;; *) continue ;; esac
+      [ "$(lipo_archs "$f")" = "$lipo_want" ] && ok "$arch: lipo $lipo_want ($(basename "$f"))" || { bad "$arch: lipo $(lipo_archs "$f") ($(basename "$f")), want $lipo_want"; fails=1; }
+      fdv="$(codesign -dvv "$f" 2>&1)"
+      codesign --verify --strict "$f" 2>/dev/null && grep -qxF "Authority=$SIGN_ID" <<<"$fdv" && grep -q 'flags=.*runtime' <<<"$fdv" && grep -q '^Timestamp=' <<<"$fdv" \
+        && ok "$arch: $(basename "$f") signed by $SIGN_ID, hardened runtime, secure timestamp" || { bad "$arch: $(basename "$f") signature: $(grep -E '^(Authority|CodeDirectory|Timestamp)' <<<"$fdv" | tr '\n' ' ')"; fails=1; }
+    done
+  else
+    bad "$arch: no executable whisper-runtime/whisper-server in the app"; fails=1
+  fi
   codesign --verify --deep --strict "$app" 2>/dev/null && ok "$arch: codesign --verify --deep --strict" || { bad "$arch: codesign --verify"; fails=1; }
   dv="$(codesign -dvv "$app" 2>&1)"
   grep -qxF "Authority=$SIGN_ID" <<<"$dv" && grep -qxF "TeamIdentifier=$TEAM" <<<"$dv" && grep -q 'flags=.*runtime' <<<"$dv" \
@@ -400,7 +431,7 @@ fi
 for F in $LINUX_FILES; do
   has "$F" && continue
   step "5. Linux: $F"
-  need_disk "the Linux AppImages"
+  need_disk "the Linux AppImages and .deb files"
   D="$WORK/linux"; rm -rf "$D"
   gh run download "$RUN" -R "$REPO" -n linux-appimages -D "$D"
   for G in $LINUX_FILES; do
@@ -467,7 +498,7 @@ feed_check() { # <feed> <expected file names...>: header, app, absolute URLs
   [ "$urls" = "$want" ] && ok "$feed: absolute URLs $urls" || bad "$feed: URLs $urls (want $want)"
 }
 feed_check latest.yml "$WIN_EXE"
-feed_check latest-mac.yml "$(mac_zip x64)" "$(mac_zip arm64)"
+feed_check latest-mac.yml $(for a in $ARCHES; do mac_zip "$a"; done)
 feed_entry() { # <feed> <file name> → "sha512 size" of the entry with that URL
   node -e '
     const [file, url] = process.argv.slice(1);
@@ -503,6 +534,11 @@ for F in $INSTALLERS; do
       rm -rf "$X" ;;
     *.AppImage)
       case "$F" in *"-$VERSION-"*) ok "$F: name carries $VERSION" ;; *) bad "$F: name" ;; esac ;;
+    *.deb)
+      # A .deb is an ar archive; its control file names the version. No dpkg on a Mac, so check the name and
+      # the ar magic here; the CI job printed `dpkg-deb --info` for each one.
+      case "$F" in *"-$VERSION-"*) ok "$F: name carries $VERSION" ;; *) bad "$F: name" ;; esac
+      [ "$(head -c 8 "$V/$F")" = '!<arch>' ] && ok "$F: a Debian archive" || bad "$F: not an ar archive" ;;
   esac
   rm -f "$V/$F"
 done
