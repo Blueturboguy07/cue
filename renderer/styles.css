@@ -903,6 +903,7 @@ button:focus-visible { outline: 2px solid rgba(96,165,250,0.95); outline-offset:
 .stt-stopping     { color: #facc15; }
 .stt-batch        { color: rgba(160,210,255,0.7); }
 .stt-error        { color: #fca5a5; }
+.stt-stopped      { color: #fca5a5; }
 
 /* ============================ Live dot states (R9) ============================ */
 #live-dot.idle {

@@ -123,6 +123,12 @@ let appLaunched = false;
 // -------- capture / transcript state --------
 const state = { capturing: false, busy: false, transcribing: { you: false, them: false } };
 let sttDisabled = false; // set when the key can't reach any speech model (stops retry spam)
+// Transcription stopped for good while the session goes on: the header must say so, not "Transcription
+// running" (blind test r2 #44, r2b #11: it said "running" for minutes after "Transcription stopped").
+function stopTranscriptionForGood() {
+  sttDisabled = true;
+  if (state.capturing) send('stt:status', { provider: 'cloud', status: 'stopped' });
+}
 const buffers = { you: [], them: [] };
 const publikSttBatchers = { you: new UtteranceBatcher(), them: new UtteranceBatcher() };
 const sttInFlight = { you: Promise.resolve(null), them: Promise.resolve(null) }; // the channel's transcription request, if any
@@ -539,7 +545,7 @@ function transcribePiece(channel, pcm, settings, stt, { context = '', session = 
     state.transcribing[channel] = true;
     try {
       if (!stt.available) {
-        if (!sttDisabled) { sttDisabled = true; send('status', { message: noTranscriptionMessage(settings) }); }
+        if (!sttDisabled) { stopTranscriptionForGood(); send('status', { message: noTranscriptionMessage(settings) }); }
         return null;
       }
       const res = await stt.transcribe(pcm, { context });
@@ -708,14 +714,14 @@ function handleSttError(err, settings) {
     // "update your key" is wrong for a key cue minted.
     const passing = isPassingSttError(err);
     if (passing) { reportLostAudio(null, err); return; }
-    sttDisabled = true;
-    send('status', { message: `Transcription stopped: ${err.message}`, action: err.action || null });
+    stopTranscriptionForGood();
+    send('status', { message: `Transcription stopped: ${err.message}${localSttHint()}`, action: err.action || null });
     if (err.action) publikHandleErrorAction(err.action);
     return;
   }
   const isQuota = err.status === 429 || err.code === 'RESOURCE_EXHAUSTED' || (err.message && err.message.includes('Quota exceeded'));
   const noAccess = err.status === 403 || err.status === 401 || err.code === 'model_not_found' || isQuota;
-  sttDisabled = true; // stop hammering the API every few seconds
+  stopTranscriptionForGood(); // stop hammering the API every few seconds
   if (noAccess) {
     send('status', { message: `Transcription off: your ${err.provider} key was rejected or hit a quota limit. Update your key in Settings to resume.` });
   } else {
@@ -761,7 +767,7 @@ function initStreamingSTT() {
           send('status', { message: `Streaming transcription (${err.provider}) error: ${err.message}. Falling back to batch mode.` });
           startFlushLoop();
         } else if (!sttDisabled) {
-          sttDisabled = true;
+          stopTranscriptionForGood();
           send('status', { message: `Transcription stopped (${err.provider}): ${err.message}. The selected provider has no batch fallback.` });
         }
         streamingMode = false;
@@ -1053,6 +1059,51 @@ async function setCapturing(active) {
   return false;
 }
 
+// The free way to keep listening when publik transcription stops, named only when this computer has the
+// local runtime (blind test r2 #20: the message named only a plan, the trial or an own key).
+function localSttHint() {
+  let available = false;
+  try { available = !!getWhisperRuntime().available; } catch { available = false; }
+  return available ? ' Or pick Local in Settings › Audio: it runs on this computer and does not use your balance.' : '';
+}
+
+// A switch between Local and the cloud route while a session runs takes effect at once, with no End and Start
+// session (blind test r2 #20). Only main's side changes: the microphone and meeting audio keep running.
+function sttRouteOf(settings) { return ((settings && settings.sttProvider) || 'auto') === 'local' ? 'local' : 'cloud'; }
+async function switchSttRoute() {
+  if (!state.capturing) return;
+  const settings = store.getSettings();
+  const want = sttRouteOf(settings);
+  if (want === (localWhisperTranscriber ? 'local' : 'cloud')) return;
+  if (want === 'local') {
+    try {
+      await startLocalWhisper(settings); // from here routeAudio() feeds the local transcriber
+    } catch (error) {
+      // The session goes on with the route it had: no "error" state, and the session button stays.
+      send('status', { message: `Local transcription could not start: ${error.message} cue keeps transcribing the way it did before.` });
+      return;
+    }
+    stopFlushLoop();
+    stopStreamingSTT();
+    buffers.you = []; buffers.them = [];
+    publikSttBatchers.you.reset(); publikSttBatchers.them.reset();
+    sttDisabled = false;
+    send('capture:state', { active: true, streaming: false, mode: 'local' });
+    return;
+  }
+  const local = localWhisperTranscriber;
+  localWhisperTranscriber = null;
+  if (local) {
+    try { await local.stop(); } catch (error) { console.log('[local-whisper] stop error', error && error.message); }
+    activeWhisperModelId = null;
+  }
+  sttDisabled = false;
+  startSttSession();
+  const streaming = initStreamingSTT();
+  if (!streaming) startFlushLoop();
+  send('capture:state', { active: true, streaming: streamingMode, mode: streaming ? 'streaming' : 'batch' });
+}
+
 // "Resumed your meeting from 5 min ago: 12 transcript lines and 3 answers are back." Only what came back.
 function resumedMessage(ageMin, turnCount, answerCount) {
   const lines = `${turnCount} transcript line${turnCount === 1 ? '' : 's'}`;
@@ -1216,6 +1267,8 @@ async function runFeature(mode, userText) {
 // renderer, and the renderer's whole-object Save can never clobber it.
 ipcMain.handle('settings:get', () => store.redactForRenderer(store.getSettings()));
 ipcMain.handle('settings:set', (_e, patch) => {
+  // A Settings save lets transcription try again; the header says it runs again.
+  if (sttDisabled && state.capturing) send('stt:status', { provider: 'cloud', status: 'resumed' });
   sttDisabled = false;
   const before = store.getSettings();
   const beforeProvider = before.provider;
@@ -1231,6 +1284,11 @@ ipcMain.handle('settings:set', (_e, patch) => {
   }
   // Restart slide polling with the new interval when capturing (keeps slides).
   if (state.capturing) startSlideLoop();
+  // Local <-> cloud transcription: at once, in line with Start/End session.
+  if (state.capturing && sttRouteOf(before) !== sttRouteOf(next)) {
+    captureTransition = captureTransition.catch(() => state.capturing)
+      .then(() => switchSttRoute()).catch(() => {}).then(() => state.capturing);
+  }
   return store.redactForRenderer(next);
 });
 

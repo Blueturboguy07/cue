@@ -949,6 +949,7 @@
     batch: 'Transcription running',
     local: 'Transcription running',
     stopping: 'Stopping transcription…',
+    stopped: 'Transcription stopped',
     error: 'Transcription error'
   };
 
@@ -1219,6 +1220,9 @@
       return;
     }
     if (status === 'connected') setSttState('streaming');
+    // Transcription stopped for good (balance, key, provider): the session goes on, the words do not.
+    if (status === 'stopped') { setSttState('stopped'); setLiveDotState('off'); }
+    if (status === 'resumed' && sttState === 'stopped') { setSttState('batch'); setLiveDotState('idle'); }
   });
   cue.on('vad:state', ({ channel, speaking }) => {
     setLiveDotState(speaking ? 'speaking' : 'idle');
