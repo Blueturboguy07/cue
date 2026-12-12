@@ -59,7 +59,7 @@ function onboardingSteps({ available }) {
   const boot = rendererSrc.slice(rendererSrc.indexOf('    if (publikState.available) {\n      OB_STEPS.splice'), rendererSrc.indexOf('    // R4: shortcut hints'));
   assert.ok(boot.length > 0, 'boot splice not found');
   const ctx = vm.createContext({
-    isWindows: false, isLinux: false, permissionHelp: 'help', permissionButtons: [], sayShortcut: '', assistShortcut: '', quitShortcut: '',
+    isWindows: false, isLinux: false, permissionHelp: 'help', permissionButtons: [], sayShortcut: '', assistShortcut: '', quitShortcut: '', hideShortcut: '',
     finishOnboard: () => {}, openSettings: () => {}, publikState: { available },
     publikStep: () => ({ title: 'publik step', buttons: [] })
   });
@@ -290,7 +290,7 @@ test('4: every publik path reaches the clear (renderSetupCta), the toast switch 
   assert.match(fnFrom(rendererSrc, '  function renderSetupCta() {'), /if \(!settings \|\| !publikState\) return false;\n\s+clearStalePublikToast\(publikState\);/);
   assert.match(fnFrom(rendererSrc, '  async function switchToPublik() {'), /renderSetupCta\(\);\n\s+\}\s*$/);
   assert.match(rendererSrc, /cue\.on\('publik:state', \(state\) => \{ publikState = state; renderPublikBlock\(\); renderSetupCta\(\);/);
-  assert.match(fnFrom(rendererSrc, '  function showStatus(message, button) {'), /el\.dataset\.actions = buttons\.map\(\(b\) => b\.dataset\.kind \|\| ''\)\.join\(' '\);/);
+  assert.match(fnFrom(rendererSrc, '  function showStatus(message, button, { persist = false } = {}) {'), /el\.dataset\.actions = buttons\.map\(\(b\) => b\.dataset\.kind \|\| ''\)\.join\(' '\);/);
 });
 
 // ---- 5: a dashboard revoke shows at startup --------------------------------

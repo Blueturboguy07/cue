@@ -4,14 +4,20 @@
 // (class NSStatusBarWindow, in [NSApp windows]); the sharing type NSWindowSharingNone is what Electron's
 // setContentProtection sets for cue's main window, and macOS then leaves that window out of every capture.
 //
-// One function: setStatusItemSharing(hidden) sets the sharing type of every status bar window of this process
+// setStatusItemSharing(hidden) sets the sharing type of every status bar window of this process
 // (NSWindowSharingNone when hidden is true, NSWindowSharingReadOnly when false) and returns how many it set.
-// It must run on the main thread: Electron's main process runs JavaScript there.
+// statusItemsHiddenFromCapture() asks the window server, the one that makes every capture, about those same
+// windows: N > 0 when it lists N of them and every one has sharing state "none"; 0 when it lists none (macOS 26
+// draws a menu bar item outside the app: the 0.2.23 draft check found no status window of cue's process in the
+// window list, and the item showed in captures); -N when N of them are still in captures. cue keeps its menu bar
+// item while protected only on a result above 0 (src/tray.js).
+// Both must run on the main thread: Electron's main process runs JavaScript there.
 //
 // Node-API (ABI-stable) with the few declarations it needs written out, so it builds with clang alone (no
 // node-gyp, no headers): scripts/build-mac-share.js. The napi_* symbols come from the Electron binary at load
 // time (-undefined dynamic_lookup).
 #import <AppKit/AppKit.h>
+#import <CoreGraphics/CoreGraphics.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -46,10 +52,39 @@ static napi_value SetStatusItemSharing(napi_env env, napi_callback_info info) {
   return result;
 }
 
+static napi_value StatusItemsHiddenFromCapture(napi_env env, napi_callback_info info) {
+  (void)info;
+  NSMutableSet<NSNumber *> *numbers = [NSMutableSet set];
+  for (NSWindow *window in [NSApp windows]) {
+    if ([NSStringFromClass([window class]) rangeOfString:@"StatusBarWindow"].location == NSNotFound) continue;
+    if ([window windowNumber] > 0) [numbers addObject:@([window windowNumber])];
+  }
+  int32_t hidden = 0, shown = 0;
+  if (numbers.count > 0) {
+    CFArrayRef list = CGWindowListCopyWindowInfo(kCGWindowListOptionAll, kCGNullWindowID);
+    if (list != NULL) {
+      for (NSDictionary *entry in (__bridge NSArray *)list) {
+        NSNumber *number = entry[(__bridge NSString *)kCGWindowNumber];
+        if (number == nil || ![numbers containsObject:number]) continue;
+        NSNumber *sharing = entry[(__bridge NSString *)kCGWindowSharingState];
+        if (sharing != nil && sharing.intValue == kCGWindowSharingNone) hidden++; else shown++;
+      }
+      CFRelease(list);
+    }
+  }
+  napi_value result = NULL;
+  napi_create_int32(env, shown > 0 ? -shown : hidden, &result);
+  return result;
+}
+
 __attribute__((visibility("default"))) napi_value napi_register_module_v1(napi_env env, napi_value exports) {
   napi_value fn = NULL;
   if (napi_create_function(env, "setStatusItemSharing", CUE_NAPI_AUTO_LENGTH, SetStatusItemSharing, NULL, &fn) == 0) {
     napi_set_named_property(env, exports, "setStatusItemSharing", fn);
+  }
+  napi_value check = NULL;
+  if (napi_create_function(env, "statusItemsHiddenFromCapture", CUE_NAPI_AUTO_LENGTH, StatusItemsHiddenFromCapture, NULL, &check) == 0) {
+    napi_set_named_property(env, exports, "statusItemsHiddenFromCapture", check);
   }
   return exports;
 }

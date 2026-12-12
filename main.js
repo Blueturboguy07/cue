@@ -22,7 +22,7 @@ const publik = require('./src/publik-ui');
 // computer's key, GET /wallet and usage telemetry. Only this process holds
 // the key. The gate window is src/publik-gate.js.
 const publikModule = require('./src/publik');
-const { electronGateUI, openSignInView } = require('./src/publik-gate');
+const { electronGateUI, openSignInView, placeClearOf } = require('./src/publik-gate');
 const cueTray = require('./src/tray');
 const { offerMoveToApplications } = require('./src/move-to-applications');
 // Signed self-updates from publik's update feed (publik-updater.cjs, docs/updates.md).
@@ -111,6 +111,12 @@ const WIN_SUPPORTS_CONTENT_PROTECTION = !isWindows || WIN_BUILD >= 19041;
 // viewer also could) is strictly better than a window that is invisible to
 // everyone, including the user trying to grant it microphone access.
 const WIN_IS_LOCAL_CONSOLE_SESSION = !isWindows || process.env.SESSIONNAME === 'Console';
+
+// Whether cue's window is kept out of captures (createWindow): on macOS, and on a local Windows console session
+// of build 19041 or later; never with CUE_NO_PROTECT=1 and never on Linux (screen shares show cue there).
+function captureProtectionOn() {
+  return !process.env.CUE_NO_PROTECT && WIN_IS_LOCAL_CONSOLE_SESSION && !isLinux && WIN_SUPPORTS_CONTENT_PROTECTION;
+}
 
 let permWin = null;
 // Windows never blocks startup on an unresolved permission (see app.whenReady()
@@ -353,6 +359,7 @@ function createWindow() {
   // from capture). On older builds, or a non-local-console Windows session,
   // we skip it silently and send a warning to the renderer instead.
   const shouldProtect = !process.env.CUE_NO_PROTECT && WIN_IS_LOCAL_CONSOLE_SESSION;
+  // captureProtectionOn() below says the same for the tray: keep the two rules together.
   if (shouldProtect) {
     if (isLinux) {
       // setContentProtection has no effect on Linux (no windowing-system-level
@@ -1261,8 +1268,11 @@ async function runFeature(mode, userText) {
       return;
     }
     const action = e && e.action ? e.action : null;
-    send('llm:error', { message: e && e.message ? e.message : String(e), action });
-    if (action) publikHandleErrorAction(action);
+    const message = e && e.message ? e.message : String(e);
+    send('llm:error', { message, action });
+    // The plan page's own line replaces this hint while the page is open; when it closes, the hint and
+    // its link come back (owner D3; the 0.2.23 draft check on Windows found the link gone after a close).
+    if (action) publikHandleErrorAction(action, { restoreStatus: { message, action } });
   } finally {
     streamSettled = true;
     state.busy = false;
@@ -1623,6 +1633,9 @@ ipcMain.on('publik:open', (_e, url) => { openPublikLink(url); });
 // link with no embedded page (the dashboard, a help page) goes to the browser. Resolves when the
 // embedded page closes (at once for the browser).
 function openPublikLink(url) {
+  // "Pricing page" (owner D7): publik's public Pricing page, in the browser. publik's SDK would turn /pricing
+  // into the embedded plan page ("Get a plan for cue"), which is not what the button says (0.2.23 draft check).
+  if (url === publik.LINKS.pricingPage) return shell.openExternal(url).catch(() => {});
   const s = store.getSettings();
   const target = publik.resolveOpenTarget(url, s.publik.claimUrl);
   if (!target) { recordEvent({ level: 'warn', event: 'publik_open_dropped', msg: '', frame: 'publik:open', context: {} }); return Promise.resolve(); }
@@ -1647,6 +1660,25 @@ let planOfferAt = 0;
 function shouldOfferPlan(now, { open, lastAt }) {
   return !open && (!lastAt || now - lastAt >= PLAN_OFFER_QUIET_MS);
 }
+// Where the plan page goes: clear of cue's status line (#cue-status), read from the page in screen coordinates.
+// null (no line, no room): the page is centred as before.
+async function planViewBounds() {
+  if (!win || win.isDestroyed()) return null;
+  try {
+    const rect = await win.webContents.executeJavaScript(`new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => {
+      const el = document.getElementById('cue-status');
+      if (!el || !el.classList.contains('show')) return done(null);
+      const r = el.getBoundingClientRect();
+      done({ x: r.left, y: r.top, width: r.width, height: r.height });
+    })))`, true);
+    if (!rect || !rect.width) return null;
+    const content = win.getContentBounds();
+    const line = { x: content.x + rect.x, y: content.y + rect.y, width: rect.width, height: rect.height };
+    return placeClearOf({ width: 480, height: 720 }, screen.getDisplayMatching({ x: Math.round(line.x), y: Math.round(line.y), width: Math.round(line.width), height: Math.round(line.height) }).workArea, line);
+  } catch {
+    return null;
+  }
+}
 async function offerPlanNow({ restoreStatus = null } = {}) {
   if (!shouldOfferPlan(Date.now(), { open: planOfferOpen, lastAt: planOfferAt })) return false;
   planOfferOpen = true;
@@ -1656,8 +1688,10 @@ async function offerPlanNow({ restoreStatus = null } = {}) {
     const inside = key ? await publikModule.insideUrlFor(key, `${PUBLIK_PAGE_ORIGIN}/wallet/add`).catch(() => null) : null;
     if (!inside) { recordEvent({ level: 'warn', event: 'plan_offer_skipped', msg: 'no embedded plan page', frame: 'offerPlanNow', context: {} }); return false; }
     recordEvent({ level: 'info', event: 'plan_offer_opened', msg: '', frame: 'offerPlanNow', context: {} });
-    send('status', { message: PLAN_OFFER_TEXT });
-    const { result } = openSignInView(inside, { parent: win && !win.isDestroyed() ? win : null, modal: false });
+    // The line stays while the page is open, and the page opens where it leaves the line in view.
+    send('status', { message: PLAN_OFFER_TEXT, persist: true });
+    const bounds = await planViewBounds();
+    const { result } = openSignInView(inside, { parent: win && !win.isDestroyed() ? win : null, modal: false, bounds });
     await result.catch(() => {});
     publikRefreshWallet().catch(() => {});
     if (restoreStatus) send('status', restoreStatus);
@@ -2128,23 +2162,28 @@ function trayPanelIsDark() {
   if (process.platform === 'linux') return cueTray.linuxPanelIsDark({ desktop: process.env.XDG_CURRENT_DESKTOP, prefersDark: nativeTheme.shouldUseDarkColors });
   return true; // Windows: the default taskbar is dark; the registry answer follows (createTrayOnce)
 }
+let trayTried = false;
 function createTrayOnce() {
-  if (trayHandle) return;
+  if (trayTried) return;
+  trayTried = true;
   try {
+    // src/tray.js: while cue's window is hidden from captures, a macOS item stays only when the window server
+    // confirms captures leave it out, and Windows gets no tray icon (owner D1 condition, Dec 12 2026).
     trayHandle = cueTray.createCueTray({
       Tray, Menu, nativeImage, platform: process.platform,
-      // The same rule as cue's own window (createWindow): protected unless CUE_NO_PROTECT=1.
-      protect: !process.env.CUE_NO_PROTECT,
+      protect: captureProtectionOn(),
       macShare: loadMacShare(),
       darkPanel: trayPanelIsDark(),
       onShow: showFromTray,
       onQuit: () => app.quit(),
+      onRemoved: (reason) => recordEvent({ level: 'info', event: 'tray_removed_protected', msg: reason, frame: 'createTrayOnce', context: {} }),
       log: (msg) => console.log('[tray]', msg),
     });
   } catch (e) {
     recordEvent({ level: 'error', event: 'tray_failed', msg: e.message, frame: 'createTrayOnce', context: {} });
     return;
   }
+  if (!trayHandle) return;
   if (isWindows) {
     const readTaskbar = () => require('child_process').execFile('reg', ['query', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize', '/v', 'SystemUsesLightTheme'], { windowsHide: true }, (err, out) => {
       if (!err && trayHandle) trayHandle.setDarkPanel(cueTray.windowsTaskbarIsDark(out));
