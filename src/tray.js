@@ -29,9 +29,14 @@ function windowsTaskbarIsDark(regOutput) {
   return m ? parseInt(m[1], 16) === 0 : true;
 }
 
-/** Linux: GNOME-family desktops draw a dark top bar whatever the theme; elsewhere the panel follows the theme. */
+/**
+ * Linux: most desktops draw a dark panel whatever the app theme (GNOME's top bar, Xfce, Cinnamon, MATE,
+ * Budgie, Pantheon). The 0.2.23 draft check saw a black "cue" on the dark Xfce panel of a light theme. Only
+ * KDE Plasma follows its colour scheme, so there the theme decides; everywhere else the text is white.
+ */
 function linuxPanelIsDark({ desktop = '', prefersDark = false } = {}) {
-  return prefersDark || /gnome|unity|ubuntu|pantheon|budgie/i.test(String(desktop));
+  if (/kde|plasma/i.test(String(desktop))) return prefersDark;
+  return true;
 }
 
 /**
@@ -54,6 +59,9 @@ function createCueTray({ Tray, Menu, nativeImage, platform, protect, macShare = 
   tray.setContextMenu(menu);
   // Windows opens a tray menu on a right-click only; a left-click shows the same menu.
   if (platform === 'win32') tray.on('click', () => tray.popUpContextMenu());
+  // Linux has no popUpContextMenu; the panel shows the menu on a right-click. A left-click did nothing in the
+  // 0.2.23 draft check (Xfce): where the panel reports it, it now shows cue.
+  if (platform === 'linux') tray.on('click', () => onShow());
 
   const hideFromCapture = () => {
     if (platform !== 'darwin' || !protect) return 0;

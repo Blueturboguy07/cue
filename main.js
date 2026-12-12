@@ -1261,8 +1261,11 @@ async function runFeature(mode, userText) {
       return;
     }
     const action = e && e.action ? e.action : null;
-    send('llm:error', { message: e && e.message ? e.message : String(e), action });
-    if (action) publikHandleErrorAction(action);
+    const message = e && e.message ? e.message : String(e);
+    send('llm:error', { message, action });
+    // The plan page's own line replaces this hint while the page is open; when it closes, the hint and
+    // its link come back (owner D3; the 0.2.23 draft check on Windows found the link gone after a close).
+    if (action) publikHandleErrorAction(action, { restoreStatus: { message, action } });
   } finally {
     streamSettled = true;
     state.busy = false;

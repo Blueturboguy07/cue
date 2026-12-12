@@ -69,8 +69,18 @@ test('D1 Windows and Linux: white on a dark taskbar or panel, black on a light o
   assert.equal(tray.windowsTaskbarIsDark('    SystemUsesLightTheme    REG_DWORD    0x1'), false);
   assert.equal(tray.windowsTaskbarIsDark('ERROR: not found'), true, 'the default taskbar is dark');
   assert.equal(tray.linuxPanelIsDark({ desktop: 'ubuntu:GNOME', prefersDark: false }), true);
-  assert.equal(tray.linuxPanelIsDark({ desktop: 'XFCE', prefersDark: false }), false);
-  assert.equal(tray.linuxPanelIsDark({ desktop: 'XFCE', prefersDark: true }), true);
+  // 0.2.23 draft check: the Xfce panel is dark under a light theme, so the text is white there.
+  assert.equal(tray.linuxPanelIsDark({ desktop: 'XFCE', prefersDark: false }), true);
+  assert.equal(tray.linuxPanelIsDark({ desktop: 'X-Cinnamon', prefersDark: false }), true);
+  assert.equal(tray.linuxPanelIsDark({ desktop: '', prefersDark: false }), true);
+  assert.equal(tray.linuxPanelIsDark({ desktop: 'KDE', prefersDark: false }), false, 'Plasma follows its colour scheme');
+  assert.equal(tray.linuxPanelIsDark({ desktop: 'KDE', prefersDark: true }), true);
+  const onLinux = fakeElectron();
+  let shown = 0;
+  tray.createCueTray({ ...onLinux, platform: 'linux', protect: true, onShow() { shown++; }, onQuit() {}, later: () => {} });
+  onLinux.calls.on.click();
+  assert.equal(shown, 1, 'Linux: a left-click shows cue');
+  assert.equal(onLinux.calls.popped, 0, 'Linux has no popUpContextMenu');
   const e = fakeElectron();
   const t = tray.createCueTray({ ...e, platform: 'win32', protect: true, darkPanel: true, onShow() {}, onQuit() {}, later: () => {} });
   t.setDarkPanel(false);
@@ -188,6 +198,10 @@ test('D3: no balance opens the plan page at once, names the 7-day free trial and
   assert.equal(publikUi.describeGatewayError({ status: 402, body: { type: 'model_requires_claim', top_up_url: 'https://publikhq.com/claim/X' } }).action.offerPlan, undefined);
   assert.match(main, /if \(action\.kind === 'link' && action\.offerPlan\) \{ offerPlanNow\(\{ restoreStatus \}\)\.catch\(\(\) => \{\}\); return; \}/);
   assert.match(main, /publikHandleErrorAction\(err\.action, \{ restoreStatus: stopped \}\)/);
+  // An answer's 402 also gets its hint and link back after the close (0.2.23 draft check, Windows: the link
+  // was gone), and the status line shows the action as a button.
+  assert.match(main, /send\('llm:error', \{ message, action \}\);\n[^\n]*\n[^\n]*\n\s*if \(action\) publikHandleErrorAction\(action, \{ restoreStatus: \{ message, action \} \}\);/);
+  assert.match(renderer, /cue\.on\('status', \(\{ message, action \}\) => \{[\s\S]{0,300}showStatus\(message, action && action\.kind \? publikActionButton\(action\) : undefined\);/);
   // Only the embedded plan page opens by itself (never the browser), and the close brings back the hint.
   const offer = /async function offerPlanNow\([\s\S]*?\n\}/.exec(main)[0];
   assert.match(offer, /insideUrlFor\(key, `\$\{PUBLIK_PAGE_ORIGIN\}\/wallet\/add`\)/);
