@@ -969,3 +969,6 @@ button:focus-visible { outline: 2px solid rgba(96,165,250,0.95); outline-offset:
 /* While a notice shows, the answer area gives up its room, so the panel bottom stays in the window
    (blind test r2 #40). */
 #panel-main:has(#cue-status.show) #messages { max-height: calc(50vh - 64px); }
+
+/* NEXUS AI: persistent, high-contrast capture indication; never hide behind opacity. */
+#nexus-recording-indicator:not([hidden]) { display:block; position:sticky; top:0; z-index:99999; width:max-content; max-width:95%; background:#a31522; color:#fff; font:700 12px/1.5 system-ui,sans-serif; letter-spacing:.055em; border:2px solid #fff; border-radius:7px; padding:6px 11px; box-shadow:0 2px 15px #0009; pointer-events:none; }

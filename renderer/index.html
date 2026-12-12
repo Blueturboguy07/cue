@@ -3,18 +3,19 @@
 <head>
   <meta charset="utf-8" />
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self' data:;" />
-  <title>cue</title>
+  <title>NEXUS AI</title>
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
   <div id="app">
+    <div id="nexus-recording-indicator" role="status" aria-live="polite" hidden></div>
     <!-- Dedicated drag handle / top bar -->
     <div id="toolbar">
       <div class="drag-pill" title="Drag to move window">
         <span class="drag-dots" aria-hidden="true"></span>
         <span class="drag-label">Drag</span>
       </div>
-      <button class="tb-logo" id="logo-btn" title="How to use cue" aria-label="How to use cue"></button>
+      <button class="tb-logo" id="logo-btn" title="How to use NEXUS AI" aria-label="How to use NEXUS AI"></button>
       <button class="tb-settings" id="tb-settings-btn" title="Settings" aria-label="Settings"></button>
       <div class="tb-divider"></div>
       <button class="tb-hide" id="hide-btn" title="Hide" aria-label="Hide"><span class="chev"></span><span class="tb-hide-label">Hide</span></button>
@@ -36,7 +37,7 @@
         </div>
       </div>
       <div class="tb-divider"></div>
-      <button class="tb-quit" id="quit-btn" title="Quit cue" aria-label="Quit cue"></button>
+      <button class="tb-quit" id="quit-btn" title="Quit NEXUS AI" aria-label="Quit NEXUS AI"></button>
     </div>
 
     <!-- Main assistant panel -->
@@ -112,19 +113,19 @@
 
       <!-- Tab bar -->
       <div class="s-tabs">
-        <button class="s-tab on" data-tab="keys" id="s-tab-main">🪙 publik</button>
+        <button class="s-tab on" data-tab="keys" id="s-tab-main">🔑 API Keys</button>
         <button class="s-tab" data-tab="transcription">🔉 Audio</button>
         <button class="s-tab" data-tab="style">✨ Style</button>
         <button class="s-tab" data-tab="appearance">🌗 Appearance</button>
       </div>
 
       <!-- Tab: publik (first). The publik card comes first; every key and
-           provider control sits in the closed "Use your own API key instead"
+           provider control sits in the closed "Connect your AI provider"
            section at the bottom. -->
       <div class="s-body s-tab-pane" data-pane="keys">
         <!-- Text and buttons are filled by renderPublikBlock() from publik:state
              and renderer/publik-card.js, so the copy has one source. -->
-        <div id="publik-settings" class="publik-card hidden">
+        <div id="publik-settings" class="publik-card hidden" style="display:none">
           <div class="publik-lede" id="publik-lede">cue runs on your publik balance. You need no API key.</div>
           <div class="publik-line" id="publik-status-note">Not connected.</div>
           <div class="publik-line warn hidden" id="publik-low-note"></div>
@@ -150,24 +151,24 @@
         <label class="s-label">Assistant access <span class="s-hint">programs allowed to see what cue is doing</span></label>
         <div class="s-callers" id="applink-callers"></div>
 
-        <details id="byo-section" class="byo-section">
+        <details id="byo-section" class="byo-section" open>
           <summary id="byo-summary"><span id="byo-title">Use your own API key instead</span> <span class="s-hint" id="byo-current"></span></summary>
           <div class="byo-body">
             <label class="s-label">Provider</label>
             <div class="s-seg s-seg-wrap" id="provider-seg">
-              <button data-provider="cerebras">Cerebras</button>
+              
               <button data-provider="openai">OpenAI</button>
               <button data-provider="anthropic">Anthropic</button>
               <button data-provider="gemini">Gemini</button>
-              <button data-provider="groq">Groq</button>
-              <button data-provider="custom">Custom</button>
-              <button data-provider="ollama">Ollama</button>
-              <button data-provider="minimax">MiniMax</button>
-              <button data-provider="deepseek">DeepSeek</button>
-              <button data-provider="azure">Azure AI</button>
+              
+              
+              
+              
+              
+              
             </div>
 
-            <label class="s-label">API keys &amp; URLs <span class="s-hint">stored locally · never sent to any server</span></label>
+            <label class="s-label">API keys &amp; URLs <span class="s-hint">encrypted locally · sent only to your selected AI provider</span></label>
             <div class="s-field" data-key-for="cerebras"><span>Cerebras</span><input id="key-cerebras" type="password" placeholder="csk-..." autocomplete="off" /></div>
             <div class="s-field" data-key-for="openai"><span>OpenAI</span><input id="key-openai" type="password" placeholder="sk-..." autocomplete="off" /></div>
             <div class="s-field" data-key-for="anthropic"><span>Anthropic</span><input id="key-anthropic" type="password" placeholder="sk-ant-..." autocomplete="off" /></div>

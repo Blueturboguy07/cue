@@ -5,10 +5,12 @@
 // unit tested without Electron; this file owns the schema, defaults and
 // public surface (getSettings/setSettings/etc.) as before.
 const { app } = require('electron');
+const fs = require('node:fs');
 const { createFileStore } = require('./settings-store-core');
 const { normalizeBaseUrl } = require('./openai-compatible');
+const credentials = require('./secure-credentials');
 
-const fileStore = createFileStore(() => app.getPath('userData'), 'cue-data.json');
+const fileStore = createFileStore(() => app.getPath('userData'), 'nexus-data.json');
 
 // Cap on the user's custom response rules. Generous but bounded: anything longer
 // should live in a real prompt file, not in a settings field.
@@ -29,7 +31,7 @@ const DEFAULTS = {
   // "Currently Sharing" for the whole call -- inside the very frame the user is
   // screen-sharing. cue's promise is to be invisible, so on macOS this is opt-in;
   // on Windows/Linux loopback capture carries no such indicator, so it stays on.
-  meetingAudio: process.platform !== 'darwin',
+  meetingAudio: false,
   baseUrl: '',
   minimaxRegion: 'global_en',
   apiKeys: { cerebras: '', openai: '', anthropic: '', gemini: '', deepgram: '', custom: '', ollama: '', groq: '', minimax: '', deepseek: '', azure: '', publik: '' },
@@ -128,6 +130,7 @@ function clampOpacity(value) {
 }
 
 const RENDERER_READ_ONLY = ['publik'];
+const ALLOWED_PROVIDERS = new Set(['openai', 'gemini', 'anthropic']);
 
 let data = null;
 let lastError = null;
@@ -152,6 +155,20 @@ function load() {
   if (data) return data;
   const loaded = fileStore.load();
   data = deepMerge(DEFAULTS, loaded ? loaded.data : {});
+  // Move old plaintext keys into OS-encrypted storage before clearing the JSON file.
+  const legacy = Object.fromEntries(credentials.PROVIDERS.filter(p => typeof data.apiKeys[p] === 'string' && data.apiKeys[p]).map(p => [p, data.apiKeys[p]]));
+  const existing = credentials.read();
+  if (Object.keys(legacy).length) {
+    credentials.save({ ...legacy, ...existing }); // throws rather than silently weakening storage
+    for (const p of credentials.PROVIDERS) data.apiKeys[p] = '';
+    // Prior files/backups contain raw credentials; prevent a .bak snapshot from retaining them.
+    for (const pathToRemove of [fileStore.mainPath(), fileStore.bakPath(), fileStore.tmpPath()]) {
+      try { fs.unlinkSync(pathToRemove); } catch (e) { if (e.code !== 'ENOENT') throw e; }
+    }
+    if (!save()) throw lastError;
+  }
+  data.apiKeys = { ...data.apiKeys, ...credentials.read() };
+  if (data.provider === 'publik') data.provider = 'openai';
   if (loaded && loaded.recoveredFromBackup) save(); // best-effort heal so the corruption doesn't linger
   return data;
 }
@@ -162,7 +179,10 @@ function load() {
 // IPC handler) surface it instead of pretending the save succeeded.
 function save() {
   try {
-    fileStore.persist(data);
+    // The JSON settings and its .bak must never contain BYO credentials.
+    const safeData = { ...data, apiKeys: { ...data.apiKeys } };
+    for (const provider of credentials.PROVIDERS) safeData.apiKeys[provider] = '';
+    fileStore.persist(safeData);
     lastError = null;
     return true;
   } catch (e) {
@@ -194,6 +214,7 @@ function stripRendererPatch(patch) {
   const out = { ...(patch || {}) };
   for (const k of RENDERER_READ_ONLY) delete out[k];
   if (out.apiKeys && typeof out.apiKeys === 'object') { out.apiKeys = { ...out.apiKeys }; delete out.apiKeys.publik; }
+  if (out.provider && !ALLOWED_PROVIDERS.has(out.provider)) throw new Error('NEXUS AI supports OpenAI, Gemini and Anthropic only.');
   return out;
 }
 
@@ -201,7 +222,7 @@ function stripRendererPatch(patch) {
 function redactForRenderer(s) {
   return {
     ...s,
-    apiKeys: { ...(s.apiKeys || {}), publik: '' },
+    apiKeys: Object.fromEntries(Object.entries(s.apiKeys || {}).map(([key, value]) => [key, credentials.PROVIDERS.includes(key) ? (value ? '********' : '') : ''])),
     publik: { ...(s.publik || {}), connected: !!(s.apiKeys && s.apiKeys.publik) }
   };
 }
@@ -229,11 +250,18 @@ module.exports = {
   },
   setSettings(patch) {
     load();
-    const nextSettings = deepMerge(data, patch || {});
+    const incoming = stripRendererPatch(patch || {});
+    const requestedKeys = incoming.apiKeys || {};
+    const newKeys = credentials.sanitizePatch(requestedKeys, credentials.read());
+    credentials.save(newKeys);
+    delete incoming.apiKeys;
+    const nextSettings = deepMerge(data, incoming);
+    if (!ALLOWED_PROVIDERS.has(nextSettings.provider)) throw new Error('Unsupported AI provider');
+    nextSettings.apiKeys = { ...nextSettings.apiKeys, ...newKeys };
     nextSettings.baseUrl = normalizeBaseUrl(nextSettings.baseUrl);
     nextSettings.opacity = clampOpacity(nextSettings.opacity);
     data = nextSettings;
-    save();
+    if (!save()) throw lastError;
     return data;
   },
   // Per-caller consent for the app-link get_slides action — separate from the

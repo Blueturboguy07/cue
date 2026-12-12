@@ -1,14 +1,13 @@
 {
-  "name": "cue",
+  "name": "nexus-ai",
   "version": "0.2.23",
-  "description": "Open-source cross-platform invisible AI overlay — three separate inputs (screen, mic, system audio) into an LLM. A Cluely-style copilot for meetings and coding problems.",
+  "description": "Independent consent-first desktop AI assistant with local capture and user-provided AI keys.",
   "license": "GPL-3.0-or-later",
-  "author": "cue",
+  "author": "NEXUS AI contributors; based on Cue by Blueturboguy07",
   "main": "main.js",
   "scripts": {
     "start": "electron .",
     "test": "node --test test/*.test.js",
-    "postinstall": "node scripts/rename-electron.js",
     "prepare:whisper": "node scripts/prepare-whisper-runtime.js",
     "verify:whisper-runtime": "node scripts/verify-whisper-runtime.js",
     "pack": "electron-builder --dir",
@@ -19,7 +18,9 @@
     "dist:win": "electron-builder --win",
     "pack:win": "electron-builder --win --dir",
     "dist:linux": "electron-builder --linux AppImage deb --x64",
-    "dist:linux:arm64": "electron-builder --linux AppImage deb --arm64"
+    "dist:linux:arm64": "electron-builder --linux AppImage deb --arm64",
+    "check:syntax": "node --check main.js && node --check preload.js && node --check src/store.js && node --check src/secure-credentials.js && node --check renderer/renderer.js",
+    "ci:check": "npm run check:syntax && npm test"
   },
   "keywords": [
     "electron",
@@ -49,5 +50,6 @@
     "openai": "^4.73.0",
     "pdf-parse": "^1.1.1",
     "ws": "^8.18.0"
-  }
+  },
+  "productName": "NEXUS AI"
 }

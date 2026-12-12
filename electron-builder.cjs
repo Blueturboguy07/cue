@@ -34,19 +34,19 @@ const windowsSigning = azureSign.azureSigningConfigured()
 
 /** @type {import('electron-builder').Configuration} */
 module.exports = {
-  appId: "com.cue.overlay",
-  productName: "cue",
+  appId: "ai.nexus.desktop",
+  productName: "NEXUS AI",
   asar: false,
   // The update feed (publik-updater.cjs, docs/updates.md). electron-builder writes it into the app
   // (resources/app-update.yml) and never uploads anything to a "generic" provider, so a build with
   // GH_TOKEN set still cannot publish over a release asset. The signed feed files themselves come from
   // scripts/publik-update-feed.cjs (.github/workflows/update-feed.yml).
-  publish: { provider: "generic", url: "https://publikhq.com/api/updates/cue/" },
+  publish: null, // No upstream update service or deployment.
   artifactName: "${productName}-${version}-${os}-${arch}.${ext}",
   // An allowlist, so anything new has to be added here or it simply is not in
   // the shipped app — and the only symptom is a require() that throws at
   // launch, in a build that ran fine from source.
-  files: ["main.js", "preload.js", "publik-updater.cjs", "publik-update-verify.cjs", "src/**/*", "renderer/**/*", "vendor/**/*"],
+  files: ["main.js", "preload.js", "src/**/*", "renderer/**/*", "vendor/**/*"],
   directories: { buildResources: "build-resources" },
   afterPack: "scripts/after-pack.js",
   mac: {
@@ -72,10 +72,10 @@ module.exports = {
     extendInfo: {
       LSUIElement: true,
       NSMicrophoneUsageDescription:
-        "cue transcribes your microphone so it can help you in conversations.",
+        "NEXUS AI records microphone audio only after consent.",
       NSCameraUsageDescription: "cue does not use the camera.",
       NSAudioCaptureUsageDescription:
-        "cue captures system audio to transcribe the other participant in a call.",
+        "NEXUS AI records system audio only after consent.",
     },
   },
   win: {
@@ -91,7 +91,7 @@ module.exports = {
     oneClick: false,
     perMachine: false,
     allowToChangeInstallationDirectory: true,
-    shortcutName: "cue",
+    shortcutName: "NEXUS AI",
   },
   // AppImage plus a .deb (blind test r2 #2: Ubuntu 24.04 and other new systems have no libfuse2, so the
   // AppImage does not start there; the .deb needs no FUSE). The .deb names the arch the Debian way:

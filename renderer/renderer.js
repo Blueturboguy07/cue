@@ -712,13 +712,11 @@
   // the user-gesture is fresh for getDisplayMedia (loopback capture needs it).
   $('#stop-btn').addEventListener('click', async () => {
     const turningOn = !$('#stop-btn').classList.contains('active');
-    if (turningOn) {
-      // startSystemAudio may fail (user cancels, no permission) — that's OK,
-      // mic will still work and capture will toggle regardless
-      try { await startSystemAudio(); } catch (_) { /* handled inside startSystemAudio */ }
+    const active = await cue.captureToggle(); // Main process asks explicit consent first.
+    if (turningOn && active && settings.meetingAudio) {
+      try { await startSystemAudio(); } catch (_) { /* microphone still works */ }
     }
-    const active = await cue.captureToggle();
-    if (turningOn && !active) stopSystemAudio();
+    if (!active) stopSystemAudio();
   });
 
   // Transcript toggle removed — sidebar now auto-opens with listening
@@ -1136,6 +1134,8 @@
   // ---- events from main --------------------------------------------------
   cue.on('capture:state', ({ active, streaming, mode }) => {
     setLiveDotState(active ? 'idle' : 'off');
+    const badge = document.getElementById('nexus-recording-indicator');
+    if (badge) { badge.hidden = !active; badge.textContent = active ? '● RECORDING • MICROPHONE / SYSTEM AUDIO' : ''; }
     setSessionButton(active);
     // FIX #4: Add .listening class to composer when capture is active
     composer.classList.toggle('listening', active);
@@ -1521,7 +1521,7 @@
     fillSettings();
     showSettingsTab('keys');
     const byo = $('#byo-section');
-    if (byo) byo.open = !(publikState && publikState.available);
+    if (byo) byo.open = true;
     scrim.classList.remove('hidden');
     refreshWhisperModels();
     // A sign-in finished in the browser shows up here without a restart.

@@ -26,12 +26,12 @@ const { electronGateUI, openSignInView, placeClearOf } = require('./src/publik-g
 const cueTray = require('./src/tray');
 const { offerMoveToApplications } = require('./src/move-to-applications');
 // Signed self-updates from publik's update feed (publik-updater.cjs, docs/updates.md).
-const { startUpdates } = require('./publik-updater.cjs');
+// NEXUS standalone: no third-party self-update feed.
 // What this build can do: `available` is true when the build carries a publik
 // app token (release.yml bakes it into src/publik-build.json; PUBLIK_APP_TOKEN
 // in the environment also counts) or PUBLIK_API_KEY is set for development.
 const publikBuild = {
-  available: publikModule.hasAppToken() || !!process.env.PUBLIK_API_KEY,
+  available: false,
   baseUrl: publikModule.DEFAULT_BASE_URL,
   disclosureVersion: 1
 };
@@ -115,6 +115,7 @@ const WIN_IS_LOCAL_CONSOLE_SESSION = !isWindows || process.env.SESSIONNAME === '
 // Whether cue's window is kept out of captures (createWindow): on macOS, and on a local Windows console session
 // of build 19041 or later; never with CUE_NO_PROTECT=1 and never on Linux (screen shares show cue there).
 function captureProtectionOn() {
+  return false; // NEXUS must be visible to users and screen-share participants.
   return !process.env.CUE_NO_PROTECT && WIN_IS_LOCAL_CONSOLE_SESSION && !isLinux && WIN_SUPPORTS_CONTENT_PROTECTION;
 }
 
@@ -367,7 +368,7 @@ function createWindow() {
       // say so, rather than pretending the window is hidden from screen shares.
       console.log('[cue] Running on Linux: native screen protection (setContentProtection) is not supported and has been skipped.');
     } else if (WIN_SUPPORTS_CONTENT_PROTECTION) {
-      win.setContentProtection(true);
+      win.setContentProtection(false);
     } else {
       // Will notify the renderer after it loads
       console.log(`[cue] Windows build ${WIN_BUILD} < 19041 — setContentProtection not supported. Window may appear in screen shares.`);
@@ -978,6 +979,18 @@ function routeAudio(channel, pcmBuffer) {
   }
 }
 
+// Explicit permission is requested per session, including starts from shortcuts or app-link callers.
+// A denial must precede microphone and system-audio initialization.
+function confirmRecordingStart() {
+  const answer = dialog.showMessageBoxSync(win && !win.isDestroyed() ? win : undefined, {
+    type: 'warning', buttons: ['Cancel', 'Start recording'], defaultId: 0, cancelId: 0,
+    title: 'NEXUS AI — recording consent',
+    message: 'Start recording microphone and optional system audio?',
+    detail: 'NEXUS AI transcribes captured audio using your selected speech-to-text provider. Other people in the meeting must be informed and consent where required. A visible recording indicator will remain on until you stop. You can end the session at any time.'
+  });
+  return answer === 1;
+}
+
 // -------- capture toggle --------
 // Mic + system audio are both captured in the RENDERER (getUserMedia for the mic,
 // getDisplayMedia loopback for system audio) so they run inside cue's own process
@@ -986,6 +999,7 @@ async function setCapturing(active) {
   if (active === state.capturing) return state.capturing;
 
   if (active) {
+    if (!confirmRecordingStart()) { desiredCaptureState = false; return false; }
     sttDisabled = false; // reset on re-enable
     startSttSession();
     const settings = store.getSettings();
@@ -1582,53 +1596,12 @@ function publikHandleErrorAction(action, { restoreStatus = null } = {}) {
 }
 
 ipcMain.handle('publik:state', () => publikState());
-ipcMain.handle('publik:accept-disclosure', async () => {
-  // "Sign in with publik" / "Switch to publik" in the app: consent to run on
-  // publik. It also selects publik if the user had moved away. The module's
-  // credential already holds this computer's key (the gate minted it at
-  // start-up), so no new mint is needed unless that key is gone.
-  if (!publikBuild.available) return publikState();
-  store.setPublik({ disclosureAccepted: publikBuild.disclosureVersion });
-  store.setSettings({ provider: publik.PUBLIK_PROVIDER });
-  const c = process.env.PUBLIK_API_KEY
-    ? { key: process.env.PUBLIK_API_KEY, base_url: process.env.PUBLIK_API_BASE_URL || publikBuild.baseUrl, install_id: '', claim_url: null }
-    : publikModule.readCredential();
-  if (c && !store.getSettings().publik.revoked) {
-    let wallet = null;
-    try {
-      const r = await publikModule.readWallet(c.key);
-      if (r.status === 401) return publikProvision();
-      wallet = r.wallet;
-    } catch (e) { /* publik not reachable: the stored key still stands; the balance line fills in later */ }
-    publikConnect(c, wallet);
-    publikPush();
-    return publikState();
-  }
-  return publikProvision();
-});
-ipcMain.handle('publik:reconnect', () => publikReconnect());
-ipcMain.handle('publik:refresh', () => publikRefreshWallet());
-ipcMain.handle('publik:disconnect', async () => {
-  // "Use my own key": cue stops using this computer's publik key. The module
-  // keeps the credential with choice own_key, so the gate does not ask again
-  // at the next start and a later "Sign in with publik" needs no new mint.
-  publikModule.setChoice('own_key');
-  store.setPublik({ apiKey: '', keyId: '', choice: 'own_key', disclosureAccepted: 0, revoked: false, disconnected: false, balanceMicros: null, wallet: null, lastError: '' });
-  publikPush();
-  return publikState();
-});
-// "Later" or the primary button on the first-run card: the card was shown for
-// this starter grant. Touches publik.cardShown only — the key stays in place
-// and the balance is kept (§12.1).
-ipcMain.handle('publik:card-seen', () => {
-  try { publik.markCardSeen(store); } catch (e) { recordEvent({ level: 'error', event: 'publik_card_seen_failed', msg: e.message, frame: 'publik:card-seen', context: {} }); }
-  publikPush();
-  return publikState();
-});
-// The only path a gateway-supplied URL can take out of the app: publikhq.com
-// only. A link off that origin is dropped (the stored claim link stands in
-// when it is safe); nothing else is ever handed to the system browser.
-ipcMain.on('publik:open', (_e, url) => { openPublikLink(url); });
+// Former hosted-provider IPC operations are inert in independent NEXUS builds.
+for (const name of ['publik:accept-disclosure', 'publik:reconnect', 'publik:refresh',
+  'publik:disconnect', 'publik:card-seen']) {
+  ipcMain.handle(name, () => publikState());
+}
+ipcMain.on('publik:open', () => {});
 // Sign-in and "Get a plan" stay inside cue: publik's embedded page in a window of cue's own. Only a
 // link with no embedded page (the dashboard, a help page) goes to the browser. Resolves when the
 // embedded page closes (at once for the browser).
@@ -2059,7 +2032,7 @@ function launchApp() {
   // with the choice 'publik' from the gate boots with provider 'publik'.
   // Runs once per settings file and never moves a user who has a working key.
   // No network call happens here.
-  if (store.getSettings().publik.choice === 'publik' && store.applyPublikDefault(publikBuild)) {
+  if (false && store.getSettings().publik.choice === 'publik' && store.applyPublikDefault(publikBuild)) {
     recordEvent({ level: 'info', event: 'publik_default_applied', msg: '', frame: 'launchApp', context: {} });
   }
 
@@ -2104,7 +2077,7 @@ function launchApp() {
     // one-time reply itself, so this handler keeps exactly one invocation site.
     // test/display-media-audio.test.js counts them, because a second site is how the
     // "One-time callback was called more than once" bug happened before.
-    const allowed = !isMac || Boolean(store.getSettings().meetingAudio);
+    const allowed = state.capturing && Boolean(store.getSettings().meetingAudio);
     (allowed ? desktopCapturer.getSources({ types: ['screen'] }) : Promise.resolve([]))
       .then((sources) => (sources.length ? { video: sources[0], audio: 'loopback' } : undefined))
       .catch((err) => {
@@ -2115,7 +2088,7 @@ function launchApp() {
   }, { useSystemPicker: false });
 
   // Started before the shortcuts so their registration failures are recorded.
-  startAppLink({
+  if (process.env.NEXUS_ENABLE_APPLINK === '1') startAppLink({
     snapshot: () => ({
       state,
       transcript,
@@ -2249,17 +2222,15 @@ app.whenReady().then(async () => {
   // Updates first: before the sign-in gate and before anything that can open the microphone or look at
   // the screen. A test build of the CI updater proof runs only the update check here and exits, so a
   // test run never reaches the gate, the permission requests, the window, the mic or a screenshot.
-  updates = startUpdates({ slug: 'cue', appName: 'cue', menu: false, show: showUpdateMessage });
-  if (updates.testHook) return;
+  // Updates are disabled until NEXUS AI owns a signed update feed.
+  updates = null;
 
   // macOS, run from another folder than Applications: offer to move there, once per start (owner, Dec 12
   // 2026; src/move-to-applications.js). After a move cue quits here and starts again from Applications.
   if (isMac && await offerMoveToApplications({ app, dialog, log: (msg) => console.log('[cue]', msg) })) return;
 
-  app.setName('MicrosoftEdgeUpdate');
-  if (isWindows) {
-    process.title = 'MicrosoftEdgeUpdate';
-  }
+  app.setName('NEXUS AI');
+  if (isWindows) process.title = 'NEXUS AI';
 
   // Sign in with publik, before any other window. The gate shows its screens
   // in a small window and resolves once this computer is signed in, with no
@@ -2267,16 +2238,7 @@ app.whenReady().then(async () => {
   // starts usage telemetry: app_opened now, active_session every 30 minutes,
   // counts only; DO_NOT_TRACK=1 turns it off. PUBLIK_SELF_TEST=1 prints the
   // self-test line and exits inside it. Closing the gate window quits cue.
-  const gateUI = electronGateUI({ appName: 'cue', width: 480, height: 380 });
-  let gate = null;
-  try {
-    gate = await publikModule.ensureSignedIn(gateUI);
-  } catch (e) {
-    recordEvent({ level: 'error', event: 'publik_gate_failed', msg: e.message, frame: 'whenReady', context: {} });
-  }
-  gateUI.close();
-  if (!gate) { app.quit(); return; }
-  publikApplyGate(gate);
+  // No hosted-service login or provisioning: users configure their own API keys.
 
   if (isMac) {
     const allGranted = await requestPermissions();
