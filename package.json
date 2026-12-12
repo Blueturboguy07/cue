@@ -18,8 +18,8 @@
     "dist:mac:arm64": "electron-builder --mac zip --arm64",
     "dist:win": "electron-builder --win",
     "pack:win": "electron-builder --win --dir",
-    "dist:linux": "electron-builder --linux AppImage --x64",
-    "dist:linux:arm64": "electron-builder --linux AppImage --arm64"
+    "dist:linux": "electron-builder --linux AppImage deb --x64",
+    "dist:linux:arm64": "electron-builder --linux AppImage deb --arm64"
   },
   "keywords": [
     "electron",

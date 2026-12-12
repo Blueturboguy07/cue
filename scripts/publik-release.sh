@@ -81,7 +81,7 @@ trap cleanup EXIT
 
 WIN_EXE="$APP-win-x64.exe"
 mac_zip() { echo "$APP-$VERSION-mac-$1.zip"; }
-LINUX_FILES="$APP-$VERSION-linux-arm64.AppImage $APP-$VERSION-linux-x86_64.AppImage"
+LINUX_FILES="$APP-$VERSION-linux-arm64.AppImage $APP-$VERSION-linux-x86_64.AppImage $APP-$VERSION-linux-amd64.deb $APP-$VERSION-linux-arm64.deb"
 INSTALLERS="$(mac_zip x64) $(mac_zip arm64) $WIN_EXE $LINUX_FILES"
 FEED_FILES="latest.yml latest.yml.sig latest-mac.yml latest-mac.yml.sig"
 ALL_ASSETS="$INSTALLERS SHA256SUMS.txt $FEED_FILES"
@@ -242,7 +242,7 @@ if [ -z "$REL_JSON" ]; then
   NOTES="$WORK/notes.md"
   if [ -n "$NOTES_FILE" ]; then cp "$NOTES_FILE" "$NOTES"; else
     { echo "## cue $VERSION"; echo; echo "Changes since $LAST_TAG:"; echo; git log --format='- %s' "$LAST_TAG..$SHA"; echo
-      echo "cue updates itself on macOS and Windows (docs/updates.md). Linux: download the AppImage from this page."; } > "$NOTES"
+      echo "cue updates itself on macOS and Windows (docs/updates.md). Linux: download the .deb (or the AppImage, which needs libfuse2) from this page."; } > "$NOTES"
   fi
   gh release create "$TAG" -R "$REPO" --draft --target "$SHA" --title "$APP $VERSION" --notes-file "$NOTES" >/dev/null
   ok "draft $TAG created for $SHA"
@@ -400,7 +400,7 @@ fi
 for F in $LINUX_FILES; do
   has "$F" && continue
   step "5. Linux: $F"
-  need_disk "the Linux AppImages"
+  need_disk "the Linux AppImages and .deb files"
   D="$WORK/linux"; rm -rf "$D"
   gh run download "$RUN" -R "$REPO" -n linux-appimages -D "$D"
   for G in $LINUX_FILES; do
@@ -503,6 +503,11 @@ for F in $INSTALLERS; do
       rm -rf "$X" ;;
     *.AppImage)
       case "$F" in *"-$VERSION-"*) ok "$F: name carries $VERSION" ;; *) bad "$F: name" ;; esac ;;
+    *.deb)
+      # A .deb is an ar archive; its control file names the version. No dpkg on a Mac, so check the name and
+      # the ar magic here; the CI job printed `dpkg-deb --info` for each one.
+      case "$F" in *"-$VERSION-"*) ok "$F: name carries $VERSION" ;; *) bad "$F: name" ;; esac
+      [ "$(head -c 8 "$V/$F")" = '!<arch>' ] && ok "$F: a Debian archive" || bad "$F: not an ar archive" ;;
   esac
   rm -f "$V/$F"
 done

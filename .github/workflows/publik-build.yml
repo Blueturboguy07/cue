@@ -8,7 +8,7 @@ name: publik build
 #            on the release Mac, then zipped.
 #   Windows  the normal NSIS installer, unsigned (there is no Windows
 #            certificate), then the publik self-test of the installed app.
-#   Linux    the two AppImages, then the publik self-test of the x64 app.
+#   Linux    the two AppImages and the two .deb files, then the publik self-test of the x64 app.
 #
 # The publik self-test (.github/scripts/publik-self-test.cjs) starts the built
 # app with PUBLIK_SELF_TEST=1 against a fake publik on the runner and expects
@@ -204,7 +204,7 @@ jobs:
           retention-days: 7
 
   linux:
-    name: Linux AppImages (x64 and arm64)
+    name: Linux AppImages and .deb files (x64 and arm64)
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
@@ -252,7 +252,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          ls -l dist/*.AppImage
+          ls -l dist/*.AppImage dist/*.deb
+          for deb in dist/*.deb; do dpkg-deb --info "$deb" | grep -E '^ (Package|Version|Architecture|Depends):'; done
           for dir in linux-unpacked linux-arm64-unpacked; do
             test -f "dist/$dir/resources/app/src/publik.js"
             test -f "dist/$dir/resources/app/src/publik-gate.js"
@@ -277,11 +278,14 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
-      - name: Upload the AppImages
+      - name: Upload the AppImages and .deb files
+        # The artifact keeps its old name: scripts/publik-release.sh downloads it by that name.
         uses: actions/upload-artifact@v4
         with:
           name: linux-appimages
-          path: dist/*.AppImage
+          path: |
+            dist/*.AppImage
+            dist/*.deb
           if-no-files-found: error
           compression-level: 0
           retention-days: 7

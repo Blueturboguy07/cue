@@ -77,8 +77,16 @@ module.exports = {
     allowToChangeInstallationDirectory: true,
     shortcutName: "cue",
   },
+  // AppImage plus a .deb (blind test r2 #2: Ubuntu 24.04 and other new systems have no libfuse2, so the
+  // AppImage does not start there; the .deb needs no FUSE). The .deb names the arch the Debian way:
+  // cue-<version>-linux-amd64.deb and cue-<version>-linux-arm64.deb.
   linux: {
-    target: [{ target: "AppImage", arch: ["x64", "arm64"] }],
+    target: [
+      { target: "AppImage", arch: ["x64", "arm64"] },
+      { target: "deb", arch: ["x64", "arm64"] },
+    ],
     category: "Utility",
+    maintainer: "Blueturboguy07 <114044325+Blueturboguy07@users.noreply.github.com>",
+    synopsis: "AI copilot over your screen for meetings",
   },
 };
