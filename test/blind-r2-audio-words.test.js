@@ -22,3 +22,16 @@ test('Recap with no transcript names Start session and a stopped transcription (
   assert.match(main, /'Nothing captured yet\. Click Start session in the top bar so cue can hear the conversation, then try again\.'/);
   assert.match(main, /\(sttDisabled\n\s+\? 'Nothing was transcribed: transcription stopped\. The note at the top of cue says why\.'/);
 });
+
+test('the last heard line stays in the panel during a session (r2 #43)', () => {
+  const renderer = readSource('renderer/renderer.js');
+  const fn = renderer.slice(renderer.indexOf('  function showHeardLine(channel, text) {'), renderer.indexOf("  cue.on('stt:interim'"));
+  assert.match(fn, /if \(!\$\('#stop-btn'\)\.classList\.contains\('active'\)\) return;/);
+  assert.match(fn, /el\.textContent = `\$\{channel === 'them' \? 'Them' : 'You'\}: \$\{text\}`;/);
+  assert.match(renderer, /appendTranscriptHistoryTurn\(channel, text, false\);\n    showHeardLine\(channel, text\.trim\(\)\);/);
+  assert.match(renderer, /if \(text\) showHeardLine\(channel, text\);/);
+});
+
+test('the API provider buttons wrap to a second row, none is cut off (r2b #33)', () => {
+  assert.match(readSource('renderer/index.html'), /<div class="s-seg s-seg-wrap" id="provider-seg">/);
+});

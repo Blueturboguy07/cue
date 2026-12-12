@@ -267,6 +267,7 @@ button:focus-visible { outline: 2px solid rgba(96,165,250,0.95); outline-offset:
   -webkit-user-select: text; user-select: text;
 }
 .interim-transcript.show { display: block; animation: fadeUp 150ms ease both; }
+.interim-transcript.heard { font-style: normal; color: rgba(255,255,255,0.8); }
 
 /* VAD speaking indicator on live dot */
 #live-dot.speaking {

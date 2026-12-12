@@ -1194,9 +1194,18 @@
     }
   }
   
+  // The last line cue heard stays in the panel during a session (blind test r2 #43: with batch transcription
+  // the panel showed nothing from the call; the words were only behind "Transcription history").
+  function showHeardLine(channel, text) {
+    if (!$('#stop-btn').classList.contains('active')) return;
+    const el = getOrCreateInterimEl();
+    el.textContent = `${channel === 'them' ? 'Them' : 'You'}: ${text}`;
+    el.classList.add('show', 'heard');
+  }
   cue.on('stt:interim', ({ channel, text }) => {
     setLiveDotState('transcribing');
     const el = getOrCreateInterimEl();
+    el.classList.remove('heard');
     const label = channel === 'them' ? 'Them' : 'You';
     el.textContent = `${label}: ${text}`;
     el.classList.add('show');
@@ -1209,8 +1218,9 @@
   });
   cue.on('stt:final', ({ channel, text }) => {
     setLiveDotState('idle');
-    // Clear interim when we get a final
-    if (interimEl) { interimEl.textContent = ''; interimEl.classList.remove('show'); }
+    // The final line replaces the interim one and stays until the next line
+    if (text) showHeardLine(channel, text);
+    else if (interimEl) { interimEl.textContent = ''; interimEl.classList.remove('show'); }
     clearTranscriptInterim();
     clearInputInterim(); // FIX #12: Clear interim text from input area
     // sidebar: the final turn is added via the 'transcript' event below
@@ -1355,6 +1365,7 @@
   cue.on('transcript', ({ channel, text }) => {
     if (!text || text.trim().length < 2 || /^[?!.,;:\-…]+$/.test(text.trim())) return;
     appendTranscriptHistoryTurn(channel, text, false);
+    showHeardLine(channel, text.trim());
     // Auto-fill the input box with Them (interviewer) speech
     if (channel === 'them') {
       cancelSoftClear(); // Interviewer is speaking, cancel any pending clear
