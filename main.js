@@ -1822,6 +1822,19 @@ ipcMain.handle('applink:revoke', (_e, callerId) => {
   return revokeAppLinkCaller(callerId);
 });
 
+// The setup step's "Check screen access": one small capture, so a macOS box about screen access (on macOS 15
+// and later: "bypass the system private window picker") comes during setup, not at the first answer in a call
+// (blind test r2b #9). ok: the capture had real pixels.
+ipcMain.handle('screen:check', async () => {
+  try {
+    const sources = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: 16, height: 16 } });
+    const bmp = sources.length ? sources[0].thumbnail.toBitmap() : null;
+    return { ok: !!(bmp && bmp.some((byte) => byte !== 0)) };
+  } catch (_) {
+    return { ok: false };
+  }
+});
+
 // -------- permissions IPC --------
 ipcMain.handle('permissions:check', () => getPermissionStatus());
 ipcMain.handle('permissions:request', () => requestPermissions());

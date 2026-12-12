@@ -851,7 +851,13 @@
     // call. Default to staying invisible; the user opts in in Settings > Audio.
     if (isMac && !(settings && settings.meetingAudio)) {
       cue.log('system audio: meeting audio is off on macOS -- no display-capture session opened');
-      showStatus('Meeting audio is off, so cue stays invisible. macOS shows a screen-recording indicator whenever an app captures system audio; turn Meeting audio on in Settings \u203a Audio if you want the other side transcribed.');
+      // With a button, the note stays 30 s (and while the pointer is on the panel), and one click turns it on
+      // (blind test r2b #5: the note was gone in 4 to 8 s and most people never turned it on).
+      const turnOn = document.createElement('button');
+      turnOn.textContent = 'Turn Meeting audio on';
+      turnOn.dataset.kind = 'meeting-audio';
+      turnOn.addEventListener('click', () => { setMeetingAudio(true); const el = document.getElementById('cue-status'); if (el) el.classList.remove('show'); });
+      showStatus('Meeting audio is off: cue hears only your microphone, not the other people in the call. While it is on, macOS shows its screen-recording indicator.', turnOn);
       return;
     }
     sysStarting = true;
@@ -908,6 +914,15 @@
     } finally {
       sysStarting = false;
     }
+  }
+  // Meeting audio on or off. It is saved at once, and during a session it starts or stops at once (blind test
+  // r2b #10: it changed only at the next Start session, so the call's other side was never captured). Called
+  // from a click: getDisplayMedia needs that gesture.
+  async function setMeetingAudio(on) {
+    settings.meetingAudio = !!on;
+    try { await cue.settingsSet({ meetingAudio: !!on }); } catch (_) { /* the Settings sheet saves it again */ }
+    if (!$('#stop-btn').classList.contains('active')) return;
+    if (on) { try { await startSystemAudio(); } catch (_) { /* startSystemAudio says why */ } } else stopSystemAudio();
   }
   function stopSystemAudio() {
     if (sysWorklet) {
@@ -1963,10 +1978,11 @@
     document.querySelectorAll('#minimax-region-seg button').forEach((x) => x.classList.toggle('on', x === b));
   }));
   document.querySelectorAll('#meeting-audio-seg button').forEach((button) => button.addEventListener('click', () => {
-    settings.meetingAudio = button.dataset.meetingAudio === 'on';
+    const on = button.dataset.meetingAudio === 'on';
     document.querySelectorAll('#meeting-audio-seg button').forEach((candidate) => {
       candidate.classList.toggle('on', candidate === button);
     });
+    if (on !== !!settings.meetingAudio) setMeetingAudio(on);
   }));
 
   document.querySelectorAll('#stt-provider-seg button').forEach((button) => button.addEventListener('click', () => {
@@ -2379,6 +2395,35 @@
   const assistShortcut = ctrlKeys ? '<span class="kbd">Ctrl</span><span class="kbd">⇧</span><span class="kbd">↵</span>' : '<span class="kbd">⌘</span><span class="kbd">⇧</span><span class="kbd">↵</span>';
   const sayShortcut = ctrlKeys ? '<span class="kbd">Ctrl</span> <span class="kbd">↵</span>' : '<span class="kbd">⌘</span> <span class="kbd">↵</span>';
   const quitShortcut = ctrlKeys ? '<span class="kbd">Ctrl</span><span class="kbd">⇧</span><span class="kbd">X</span>' : '<span class="kbd">⌘</span><span class="kbd">⇧</span><span class="kbd">X</span>';
+  // The macOS setup step (see boot). Each button says its result on itself.
+  function macSetupStep() {
+    return {
+      icon: '🔐',
+      title: 'Screen check and meeting audio',
+      permissions: true,
+      body: 'cue has the Microphone and Screen Recording permissions.' +
+        '<ul><li><strong>Screen check.</strong> The first time cue looks at your screen, macOS can ask once more: ' +
+        '“cue is requesting to bypass the system private window picker…”. That is the same screen access. ' +
+        'Click <strong>Check screen access</strong> to get that question now, not during a call, and press Allow.</li>' +
+        '<li><strong>Meeting audio</strong> lets cue hear the other people in a call. While it is on, macOS shows its ' +
+        'screen-recording indicator in the menu bar, and people who see your shared screen can see it. ' +
+        'With it off, cue hears only your microphone.</li></ul>',
+      buttons: [
+        { label: 'Check screen access', action: async (e) => {
+          const btn = e.currentTarget; btn.disabled = true; btn.textContent = 'Checking…';
+          const r = await cue.checkScreen().catch(() => ({ ok: false }));
+          btn.disabled = false;
+          btn.textContent = r && r.ok ? 'Screen access works ✓' : 'No screen access yet. Check again';
+        } },
+        { get label() { return settings && settings.meetingAudio ? 'Meeting audio is on ✓' : 'Turn Meeting audio on'; }, action: async (e) => {
+          const btn = e.currentTarget;
+          const on = !(settings && settings.meetingAudio);
+          await setMeetingAudio(on);
+          btn.textContent = on ? 'Meeting audio is on ✓' : 'Turn Meeting audio on';
+        } }
+      ]
+    };
+  }
   const OB_STEPS = [
     {
       icon: '👋',
@@ -2621,6 +2666,11 @@
     // Linux has no permission switches for the microphone or the screen, and the macOS step had dead buttons
     // there (blind test r2 #13): no permission step on Linux.
     if (isLinux) OB_STEPS.splice(OB_STEPS.findIndex((st) => st.permissions), 1);
+    // macOS: cue opens only after both permissions are on (the permission window before it), so asking for them
+    // again had no use (blind test r2b #27). The step now asks the two things that were missing: the macOS
+    // "private window picker" box, which came in the middle of a call (r2b #9), and Meeting audio, which was off
+    // with no question (r2b #5).
+    if (isMac) OB_STEPS.splice(OB_STEPS.findIndex((st) => st.permissions), 1, macSetupStep());
 
     smartBtn.classList.toggle('on', !!settings.smart);
     // Nothing can answer yet → the "Sign in with publik" prompt instead of the

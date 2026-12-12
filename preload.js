@@ -22,6 +22,7 @@ contextBridge.exposeInMainWorld('cue', {
   setIgnoreMouse: (v) => ipcRenderer.send('mouse:ignore', v),
   setWindowShape: (rects) => ipcRenderer.send('window:shape', rects),
   copyText: (text) => ipcRenderer.send('clipboard:write', text),
+  checkScreen: () => ipcRenderer.invoke('screen:check'),
   windowDragStart: () => ipcRenderer.send('window:drag-start'),
   windowDragEnd: () => ipcRenderer.send('window:drag-end'),
   clearTranscript: () => ipcRenderer.invoke('transcript:clear'),
