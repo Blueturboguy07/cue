@@ -1617,7 +1617,58 @@ ipcMain.handle('slides:clear', () => {
 ipcMain.on('ask', (_e, payload) => runFeature(payload.mode, payload.text));
 ipcMain.on('mic:pcm', (_e, arrayBuffer) => { if (state.capturing) routeAudio('you', arrayBuffer); });
 ipcMain.on('system:pcm', (_e, arrayBuffer) => { if (state.capturing) routeAudio('them', arrayBuffer); });
-ipcMain.on('mouse:ignore', (_e, v) => { if (win) win.setIgnoreMouseEvents(!!v, { forward: true }); });
+// Click-through. The renderer says when the pointer is over a gap (ignore) or over cue's own UI (take clicks).
+// It learns where the pointer is from mousemove events, and while the window ignores the mouse those come only
+// through `forward: true` (blind test r2: every click went to the window behind cue in 7 of 11 sessions).
+//   macOS, Windows: main also watches the pointer while the window ignores the mouse and tells the renderer
+//     where it is, so clicks come back even when the forwarded moves stop (Windows, after a relaunch).
+//   Linux: X11 forwards no mouse moves to a window that ignores the mouse, and Chromium's cursor position
+//     stays at the last place cue saw the pointer, so neither path works. The window never ignores the mouse
+//     there; instead its shape is cue's UI only (window:shape), and the screen behind takes every other click.
+let mouseIgnored = false;
+let cursorWatch = null;
+let lastCursorKey = '';
+ipcMain.on('mouse:ignore', (_e, v) => {
+  if (!win || win.isDestroyed()) return;
+  mouseIgnored = !!v && !isLinux;
+  win.setIgnoreMouseEvents(mouseIgnored, { forward: true });
+  if (mouseIgnored) startCursorWatch(); else stopCursorWatch();
+});
+const MAX_SHAPE_RECTS = 16;
+ipcMain.on('window:shape', (_e, rects) => {
+  if (!isLinux || !win || win.isDestroyed() || typeof win.setShape !== 'function') return;
+  const clean = (Array.isArray(rects) ? rects : []).slice(0, MAX_SHAPE_RECTS).map((r) => ({
+    x: Math.max(0, Math.round(Number(r && r.x) || 0)),
+    y: Math.max(0, Math.round(Number(r && r.y) || 0)),
+    width: Math.max(0, Math.round(Number(r && r.width) || 0)),
+    height: Math.max(0, Math.round(Number(r && r.height) || 0)),
+  })).filter((r) => r.width > 0 && r.height > 0);
+  // An empty list makes the whole window rectangular again: keep one pixel instead.
+  win.setShape(clean.length ? clean : [{ x: 0, y: 0, width: 1, height: 1 }]);
+});
+function cursorPointInWindow() {
+  if (!win || win.isDestroyed() || !win.isVisible()) return null;
+  const p = screen.getCursorScreenPoint();
+  const b = win.getBounds();
+  if (p.x < b.x || p.y < b.y || p.x >= b.x + b.width || p.y >= b.y + b.height) return null;
+  return { x: p.x - b.x, y: p.y - b.y };
+}
+function startCursorWatch() {
+  if (cursorWatch) return;
+  lastCursorKey = '';
+  cursorWatch = setInterval(() => {
+    if (!mouseIgnored || !win || win.isDestroyed()) { stopCursorWatch(); return; }
+    const point = cursorPointInWindow();
+    const key = point ? `${point.x},${point.y}` : '';
+    if (!point || key === lastCursorKey) { lastCursorKey = key; return; }
+    lastCursorKey = key;
+    win.webContents.send('cursor:point', point);
+  }, 40);
+}
+function stopCursorWatch() {
+  clearInterval(cursorWatch);
+  cursorWatch = null;
+}
 // Window dragging is done here rather than with CSS drag regions, which misbehave while the
 // renderer toggles click-through. The window follows the cursor until the renderer says stop.
 let windowDrag = null;

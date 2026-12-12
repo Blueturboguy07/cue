@@ -2153,14 +2153,41 @@
   let ignoring = null;
   let draggingWindow = false;
   function setIgnore(v) { if (v !== ignoring) { ignoring = v; cue.setIgnoreMouse(v); } }
-  document.addEventListener('mousemove', (e) => {
+  function pointerAt(x, y) {
     // The window trails the cursor while dragging; going click-through then would drop the release.
     if (draggingWindow) return;
-    const el = document.elementFromPoint(e.clientX, e.clientY);
+    const el = document.elementFromPoint(x, y);
     const overUI = !!(el && el.closest && el.closest('#toolbar, #panel-wrap, #transcript-sidebar, #settings-scrim, #onboard-scrim, #consent-scrim, #update-scrim'));
     setIgnore(!overUI);
-  });
+  }
+  document.addEventListener('mousemove', (e) => pointerAt(e.clientX, e.clientY));
+  // While the window ignores the mouse, main reports the pointer (main.js startCursorWatch): Linux forwards no
+  // mouse moves to a click-through window, and Windows stopped forwarding them after a relaunch.
+  cue.on('cursor:point', (p) => { if (p && ignoring) pointerAt(p.x, p.y); });
   setIgnore(true); // start fully click-through; hovering the panel re-enables it
+
+  // Linux: the window is shaped to cue's own UI (main.js window:shape), so the screen behind gets every click
+  // outside it. The shape follows the UI: panels that open or close, the sidebar, the setup and settings sheets.
+  if (cue.platform === 'linux') {
+    const SHAPE_PARTS = '#toolbar, #opacity-popover, #panel-wrap, #transcript-sidebar, #settings-scrim, #onboard-scrim, #consent-scrim, #update-scrim';
+    let lastShape = '';
+    const updateShape = () => {
+      const rects = [];
+      for (const el of document.querySelectorAll(SHAPE_PARTS)) {
+        const style = getComputedStyle(el);
+        if (style.display === 'none' || style.visibility === 'hidden') continue;
+        const r = el.getBoundingClientRect();
+        if (r.width < 1 || r.height < 1) continue;
+        const x = Math.max(0, Math.floor(r.left) - 2), y = Math.max(0, Math.floor(r.top) - 2);
+        rects.push({ x, y, width: Math.ceil(r.right) + 2 - x, height: Math.ceil(r.bottom) + 2 - y });
+      }
+      const key = JSON.stringify(rects);
+      if (key !== lastShape) { lastShape = key; cue.setWindowShape(rects); }
+    };
+    updateShape();
+    setInterval(updateShape, 150);
+    window.addEventListener('resize', updateShape);
+  }
 
   // ---- window drag: press anywhere on the toolbar that isn't a control ----
   const toolbar = $('#toolbar');
