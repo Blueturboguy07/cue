@@ -3,11 +3,18 @@ name: publik build
 # Builds the files of a cue release and keeps them as workflow artifacts.
 # It never creates, changes or publishes a GitHub release.
 #
-#   macOS    the two apps (x64, arm64), UNSIGNED. No certificate lives in CI:
-#            the apps are signed with the Developer ID, notarized and stapled
-#            on the release Mac, then zipped.
-#   Windows  the normal NSIS installer, unsigned (there is no Windows
-#            certificate), then the publik self-test of the installed app.
+#   macOS    ONE universal app (arm64 + x86_64) with the local Whisper runtime
+#            (CUE_BUNDLE_WHISPER=1), UNSIGNED. No certificate lives in CI: the
+#            release Mac signs it with the Developer ID, notarizes and staples
+#            it, then zips it as cue-<version>-mac-universal.zip.
+#            .github/scripts/mac-universal-check.sh proves the app on the arm64
+#            runner: lipo of every Mach-O file, the runtime's libraries and
+#            minimum macOS, no AVX2/FMA/BMI2/AVX-512 in the x86_64 slice, and
+#            whisper-server --help plus a real transcription on arm64 and on
+#            x86_64 (Rosetta 2).
+#   Windows  the normal NSIS installer, then the publik self-test of the
+#            installed app. Signed with Azure Artifact Signing ONLY when the six
+#            AZURE_* secrets exist (see the Windows job); unsigned without them.
 #   Linux    the two AppImages and the two .deb files, then the publik self-test of the x64 app.
 #
 # The publik self-test (.github/scripts/publik-self-test.cjs) starts the built
@@ -33,9 +40,9 @@ concurrency:
 
 jobs:
   macos:
-    name: macOS apps (x64 and arm64, unsigned)
+    name: macOS app (universal, unsigned, with the local Whisper runtime)
     runs-on: macos-latest
-    timeout-minutes: 40
+    timeout-minutes: 60
     steps:
       - name: Check out Git repository
         uses: actions/checkout@v4
@@ -65,67 +72,80 @@ jobs:
           '
           node -e 'const c = require("./src/publik-build.json"); if (!c.appToken) process.exit(1); console.log("publik app token embedded for", c.appSlug)'
 
-      - name: Build the two apps (no signing)
+      - name: Build the universal app with the Whisper runtime (no signing)
         # electron-builder.cjs signs only with MAC_SIGN=1. It is not set here.
-        run: npx electron-builder --mac dir --x64 --arm64
+        # CUE_BUNDLE_WHISPER=1: scripts/after-pack.js builds whisper.cpp from the pinned source for
+        # x86_64 (a cross-build on this arm64 runner) and for arm64, and checks the merged runtime.
+        env:
+          CUE_BUNDLE_WHISPER: '1'
+        run: npx electron-builder --mac dir --universal
 
-      - name: Check and pack the apps
+      - name: Check and pack the app
         shell: bash
         run: |
           set -euo pipefail
           version=$(node -p "require('./package.json').version")
-          pack() { # <dist folder> <arch name>
-            local app="dist/$1/cue.app"
-            test -d "$app"
-            test -f "$app/Contents/Resources/app/src/publik.js"
-            test -f "$app/Contents/Resources/app/src/publik-gate.js"
-            test -f "$app/Contents/Resources/app/src/publik-gate-preload.cjs"
-            test -f "$app/Contents/Resources/app/publik-updater.cjs"
-            test -f "$app/Contents/Resources/app/publik-update-verify.cjs"
-            test -f "$app/Contents/Resources/app/node_modules/electron-updater/package.json"
-            node -e 'const c = require(process.argv[1]); if (!c.appToken) { console.error("no app token in the packed app"); process.exit(1); }' "$PWD/$app/Contents/Resources/app/src/publik-build.json"
-            test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")" = "$version"
-            lipo -archs "$app/Contents/MacOS/cue"
-            ditto -c -k --keepParent "$app" "cue-$version-mac-$2-unsigned-app.zip"
-          }
-          pack mac x64
-          pack mac-arm64 arm64
+          app="dist/mac-universal/cue.app"
+          test -d "$app"
+          test -f "$app/Contents/Resources/app/src/publik.js"
+          test -f "$app/Contents/Resources/app/src/publik-gate.js"
+          test -f "$app/Contents/Resources/app/src/publik-gate-preload.cjs"
+          test -f "$app/Contents/Resources/app/publik-updater.cjs"
+          test -f "$app/Contents/Resources/app/publik-update-verify.cjs"
+          test -f "$app/Contents/Resources/app/node_modules/electron-updater/package.json"
+          # @electron/universal makes app-x64/app-arm64 plus an app.asar switch when the two app folders
+          # differ. They must not: one app folder, the same JavaScript on both CPUs.
+          test ! -e "$app/Contents/Resources/app.asar"
+          test -x "$app/Contents/Resources/whisper-runtime/whisper-server"
+          node -e 'const c = require(process.argv[1]); if (!c.appToken) { console.error("no app token in the packed app"); process.exit(1); }' "$PWD/$app/Contents/Resources/app/src/publik-build.json"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")" = "$version"
+          ditto -c -k --keepParent "$app" "cue-$version-mac-universal-unsigned-app.zip"
           ls -l ./*.zip
 
-      - name: publik self-test (arm64 app against a fake publik)
+      - name: Universal and Whisper runtime check (arm64, and x86_64 under Rosetta 2)
+        timeout-minutes: 15
+        shell: bash
+        run: bash .github/scripts/mac-universal-check.sh "$PWD/dist/mac-universal/cue.app"
+
+      - name: publik self-test (the app on arm64 against a fake publik)
         timeout-minutes: 6
         shell: bash
-        run: node .github/scripts/publik-self-test.cjs cue "$PWD/dist/mac-arm64/cue.app/Contents/MacOS/cue" --out publik-self-test.json
+        run: node .github/scripts/publik-self-test.cjs cue "$PWD/dist/mac-universal/cue.app/Contents/MacOS/cue" --out publik-self-test.json
+
+      - name: publik self-test (the x86_64 slice under Rosetta 2, for information)
+        # Rosetta translates all of Electron on its first start, which can be slow on a shared runner,
+        # so a timeout here does not stop the build. The Intel Mac test is the real proof.
+        continue-on-error: true
+        timeout-minutes: 8
+        shell: bash
+        run: |
+          set -euo pipefail
+          wrapper="$RUNNER_TEMP/cue-x86_64"
+          printf '#!/bin/bash\nexec /usr/bin/arch -x86_64 "%s" "$@"\n' "$PWD/dist/mac-universal/cue.app/Contents/MacOS/cue" > "$wrapper"
+          chmod +x "$wrapper"
+          node .github/scripts/publik-self-test.cjs cue "$wrapper" --out publik-self-test-x86_64.json
 
       - name: Upload the self-test result
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: mac-publik-self-test
-          path: publik-self-test.json
+          path: publik-self-test*.json
           if-no-files-found: warn
           retention-days: 7
 
-      - name: Upload the x64 app
+      - name: Upload the universal app
+        # scripts/publik-release.sh downloads this artifact by name.
         uses: actions/upload-artifact@v4
         with:
-          name: mac-x64-unsigned-app
-          path: cue-*-mac-x64-unsigned-app.zip
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: 7
-
-      - name: Upload the arm64 app
-        uses: actions/upload-artifact@v4
-        with:
-          name: mac-arm64-unsigned-app
-          path: cue-*-mac-arm64-unsigned-app.zip
+          name: mac-universal-unsigned-app
+          path: cue-*-mac-universal-unsigned-app.zip
           if-no-files-found: error
           compression-level: 0
           retention-days: 7
 
   windows:
-    name: Windows installer (x64, unsigned)
+    name: Windows installer (x64; signed only when the Azure secrets exist)
     runs-on: windows-latest
     timeout-minutes: 40
     steps:
@@ -156,8 +176,76 @@ jobs:
           '
           node -e 'const c = require("./src/publik-build.json"); if (!c.appToken) process.exit(1); console.log("publik app token embedded for", c.appSlug)'
 
+      # Azure Artifact Signing (formerly Trusted Signing), the pattern of Iris
+      # (Blueturboguy07/iris, iris-release.yml): the same six secrets and trusted-signing-cli.
+      #   AZURE_CLIENT_ID / AZURE_CLIENT_SECRET / AZURE_TENANT_ID   the service principal
+      #   AZURE_SIGNING_ENDPOINT   e.g. https://wus2.codesigning.azure.net
+      #   AZURE_SIGNING_ACCOUNT    the Artifact Signing account
+      #   AZURE_SIGNING_PROFILE    the certificate profile
+      # The check is in the script, NOT in an `if:`: GitHub does not give the `secrets` context to a
+      # step-level `if`, and a reference there rejects the whole run. Without all six secrets the build
+      # is unsigned and green, as every cue release so far. With them, electron-builder.cjs signs
+      # cue.exe (before the installer packs it), the uninstaller and cue-win-x64.exe, and
+      # scripts/after-pack.js signs whisper-server.exe and its DLLs. scripts/publik-release.sh then
+      # makes latest.yml from this signed installer.
+      - name: Azure Artifact Signing (only when the secrets exist)
+        id: azure
+        shell: pwsh
+        env:
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_SIGNING_ENDPOINT: ${{ secrets.AZURE_SIGNING_ENDPOINT }}
+          AZURE_SIGNING_ACCOUNT: ${{ secrets.AZURE_SIGNING_ACCOUNT }}
+          AZURE_SIGNING_PROFILE: ${{ secrets.AZURE_SIGNING_PROFILE }}
+        run: |
+          $names = 'AZURE_CLIENT_ID','AZURE_CLIENT_SECRET','AZURE_TENANT_ID','AZURE_SIGNING_ENDPOINT','AZURE_SIGNING_ACCOUNT','AZURE_SIGNING_PROFILE'
+          $missing = @($names | Where-Object { -not ([Environment]::GetEnvironmentVariable($_)) })
+          if ($missing.Count -eq $names.Count) {
+            Write-Host 'No Azure signing secrets: the installer stays unsigned.'
+            "signed=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+            exit 0
+          }
+          if ($missing.Count -gt 0) {
+            Write-Host "::warning::Azure signing is half configured (missing: $($missing -join ', ')). The installer stays unsigned."
+            "signed=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+            exit 0
+          }
+          cargo install trusted-signing-cli --locked
+          if ($LASTEXITCODE -ne 0) { throw 'cargo install trusted-signing-cli failed' }
+          "signed=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
       - name: Build Windows
+        # The secrets reach electron-builder only to sign. electron-builder.cjs turns signing on only when
+        # all six are set; without them this is the unsigned build.
+        env:
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_SIGNING_ENDPOINT: ${{ secrets.AZURE_SIGNING_ENDPOINT }}
+          AZURE_SIGNING_ACCOUNT: ${{ secrets.AZURE_SIGNING_ACCOUNT }}
+          AZURE_SIGNING_PROFILE: ${{ secrets.AZURE_SIGNING_PROFILE }}
         run: npm run dist:win
+
+      - name: Check the signatures
+        shell: pwsh
+        env:
+          SIGNED: ${{ steps.azure.outputs.signed }}
+        run: |
+          $files = @('dist\cue-win-x64.exe', 'dist\win-unpacked\cue.exe') + @(Get-ChildItem -Path dist\win-unpacked\resources\whisper-runtime -File | Where-Object { $_.Extension -in '.exe', '.dll' } | ForEach-Object { $_.FullName })
+          $bad = 0
+          foreach ($file in $files) {
+            $sig = Get-AuthenticodeSignature -FilePath $file
+            $who = if ($sig.SignerCertificate) { $sig.SignerCertificate.Subject } else { '-' }
+            Write-Host ("{0,-60} {1,-12} {2}" -f (Split-Path $file -Leaf), $sig.Status, $who)
+            if ($env:SIGNED -eq 'true' -and $sig.Status -ne 'Valid') { $bad++ }
+          }
+          if ($env:SIGNED -eq 'true') {
+            if ($bad -gt 0) { throw "$bad file(s) are not validly signed" }
+            Write-Host 'Azure Artifact Signing: every file above is validly signed.'
+          } else {
+            Write-Host 'Unsigned build (no Azure signing secrets). This is expected today.'
+          }
 
       - name: Check the packed app
         shell: bash

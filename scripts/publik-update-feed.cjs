@@ -6,11 +6,13 @@
 //              node scripts/publik-update-feed.cjs write --app cue --version 0.2.16 \
 //                --download-base https://github.com/OWNER/REPO/releases/download/v0.2.16/ \
 //                --win dist/cue-win-x64.exe \
-//                --mac-zip dist/cue-0.2.16-mac-x64.zip --mac-zip dist/cue-0.2.16-mac-arm64.zip --out feed
-//            --mac-zip may be given once per architecture (cue ships an x64 zip and an arm64 zip;
-//            electron-updater picks the zip whose URL has "arm64" on Apple silicon and the other one on
-//            Intel). A file name must carry the version, except a Windows installer whose version
-//            resource (ProductVersion) does: cue's installer is always called cue-win-x64.exe.
+//                --mac-zip dist/cue-0.2.30-mac-universal.zip --out feed
+//            --mac-zip may be given once per architecture. cue ships ONE universal zip since blind
+//            test r2 (releases up to 0.2.21 had an x64 zip and an arm64 zip). electron-updater picks
+//            the zip whose URL has "arm64" on Apple silicon when there is one, else the zip without
+//            "arm64": the universal zip on both CPUs. A file name must carry the version, except a
+//            Windows installer whose version resource (ProductVersion) does: cue's installer is always
+//            called cue-win-x64.exe.
 //   sign     signs each file with the publik update key (writes <file>.sig), then verifies the signature
 //            with the public key in publik-update-verify.cjs. The key comes from the environment:
 //            PUBLIK_UPDATE_KEY (the private key as `tauri signer generate` wrote it) and
