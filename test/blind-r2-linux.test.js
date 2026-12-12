@@ -44,3 +44,10 @@ test('Linux: the window title is "cue"; the sheets have a clear backdrop; keyboa
   assert.match(css, /button:focus-visible \{ outline: 2px solid/);
   assert.match(renderer, /document\.documentElement\.classList\.add\(`platform-\$\{cue\.platform\}`\);/);
 });
+
+test('Windows: opening a Settings pane lets Settings come in front of cue until cue is clicked (r2 #19)', () => {
+  const fn = main.slice(main.indexOf("ipcMain.on('open-pane'"), main.indexOf('\n});\n', main.indexOf("ipcMain.on('open-pane'")));
+  assert.ok(fn.includes("!/^(ms-settings:|x-apple\\.systempreferences:)/.test(url)) return;"), fn);
+  assert.ok(fn.includes("win.setAlwaysOnTop(false);"));
+  assert.ok(fn.includes("win.once('focus', () => { if (win && !win.isDestroyed()) win.setAlwaysOnTop(true, 'screen-saver', 1); });"));
+});

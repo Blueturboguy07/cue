@@ -1786,7 +1786,17 @@ function stopWindowDrag() {
   clearInterval(windowDrag);
   windowDrag = null;
 }
-ipcMain.on('open-pane', (_e, url) => { shell.openExternal(url).catch(() => {}); });
+// Only the system settings panes. Windows: Settings opened behind the always-on-top overlay, so cue's guide
+// covered the switch it asked for (blind test r2 #19). cue steps back (not on top) until the person clicks it.
+ipcMain.on('open-pane', (e, url) => {
+  if (typeof url !== 'string' || !/^(ms-settings:|x-apple\.systempreferences:)/.test(url)) return;
+  const from = BrowserWindow.fromWebContents(e.sender);
+  if (isWindows && from && from === win && !win.isDestroyed()) {
+    win.setAlwaysOnTop(false);
+    win.once('focus', () => { if (win && !win.isDestroyed()) win.setAlwaysOnTop(true, 'screen-saver', 1); });
+  }
+  shell.openExternal(url).catch(() => {});
+});
 ipcMain.on('app:quit', () => app.quit());
 ipcMain.on('log', (_e, msg) => console.log('[renderer]', msg));
 // -------- resume / job-description file import --------
