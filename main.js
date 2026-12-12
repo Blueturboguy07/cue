@@ -1596,53 +1596,12 @@ function publikHandleErrorAction(action, { restoreStatus = null } = {}) {
 }
 
 ipcMain.handle('publik:state', () => publikState());
-ipcMain.handle('publik:accept-disclosure', async () => {
-  // "Sign in with publik" / "Switch to publik" in the app: consent to run on
-  // publik. It also selects publik if the user had moved away. The module's
-  // credential already holds this computer's key (the gate minted it at
-  // start-up), so no new mint is needed unless that key is gone.
-  if (!publikBuild.available) return publikState();
-  store.setPublik({ disclosureAccepted: publikBuild.disclosureVersion });
-  store.setSettings({ provider: publik.PUBLIK_PROVIDER });
-  const c = process.env.PUBLIK_API_KEY
-    ? { key: process.env.PUBLIK_API_KEY, base_url: process.env.PUBLIK_API_BASE_URL || publikBuild.baseUrl, install_id: '', claim_url: null }
-    : publikModule.readCredential();
-  if (c && !store.getSettings().publik.revoked) {
-    let wallet = null;
-    try {
-      const r = await publikModule.readWallet(c.key);
-      if (r.status === 401) return publikProvision();
-      wallet = r.wallet;
-    } catch (e) { /* publik not reachable: the stored key still stands; the balance line fills in later */ }
-    publikConnect(c, wallet);
-    publikPush();
-    return publikState();
-  }
-  return publikProvision();
-});
-ipcMain.handle('publik:reconnect', () => publikReconnect());
-ipcMain.handle('publik:refresh', () => publikRefreshWallet());
-ipcMain.handle('publik:disconnect', async () => {
-  // "Use my own key": cue stops using this computer's publik key. The module
-  // keeps the credential with choice own_key, so the gate does not ask again
-  // at the next start and a later "Sign in with publik" needs no new mint.
-  publikModule.setChoice('own_key');
-  store.setPublik({ apiKey: '', keyId: '', choice: 'own_key', disclosureAccepted: 0, revoked: false, disconnected: false, balanceMicros: null, wallet: null, lastError: '' });
-  publikPush();
-  return publikState();
-});
-// "Later" or the primary button on the first-run card: the card was shown for
-// this starter grant. Touches publik.cardShown only — the key stays in place
-// and the balance is kept (§12.1).
-ipcMain.handle('publik:card-seen', () => {
-  try { publik.markCardSeen(store); } catch (e) { recordEvent({ level: 'error', event: 'publik_card_seen_failed', msg: e.message, frame: 'publik:card-seen', context: {} }); }
-  publikPush();
-  return publikState();
-});
-// The only path a gateway-supplied URL can take out of the app: publikhq.com
-// only. A link off that origin is dropped (the stored claim link stands in
-// when it is safe); nothing else is ever handed to the system browser.
-ipcMain.on('publik:open', (_e, url) => { openPublikLink(url); });
+// Former hosted-provider IPC operations are inert in independent NEXUS builds.
+for (const name of ['publik:accept-disclosure', 'publik:reconnect', 'publik:refresh',
+  'publik:disconnect', 'publik:card-seen']) {
+  ipcMain.handle(name, () => publikState());
+}
+ipcMain.on('publik:open', () => {});
 // Sign-in and "Get a plan" stay inside cue: publik's embedded page in a window of cue's own. Only a
 // link with no embedded page (the dashboard, a help page) goes to the browser. Resolves when the
 // embedded page closes (at once for the browser).
