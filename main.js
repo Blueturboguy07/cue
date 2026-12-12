@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, globalShortcut, screen, session, desktopCapturer, shell, dialog, systemPreferences } = require('electron');
+const { app, BrowserWindow, ipcMain, globalShortcut, screen, session, desktopCapturer, shell, dialog, systemPreferences, clipboard, Menu } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
@@ -377,6 +377,10 @@ function createWindow() {
   // taskbar and cannot hide cue from screen shares anyway, so there it is plain "cue" (blind test r2 #33).
   win.setTitle(WINDOW_TITLE); // set before load
 
+  win.webContents.on('context-menu', (_e, params) => {
+    const items = contextMenuFor(params);
+    if (items.length && win && !win.isDestroyed()) Menu.buildFromTemplate(items).popup({ window: win });
+  });
   win.webContents.on('did-finish-load', () => {
     win.showInactive();
     win.setTitle(WINDOW_TITLE);
@@ -386,8 +390,12 @@ function createWindow() {
       const turns = restoredTurns;
       restoredTurns = [];
       send('transcript:restore', { turns });
+      // The answers of that meeting come back too, in the panel (blind test r2 #10). The status line
+      // says exactly what came back.
+      const answers = meetingMemory ? meetingMemory.resumedAnswers() : [];
+      if (answers.length) send('answers:restore', { answers });
       const ageMin = Math.max(1, Math.round((Date.now() - turns[turns.length - 1].ts) / 60000));
-      send('status', { message: `Resumed your meeting from ${ageMin} min ago (${turns.length} turns restored).` });
+      send('status', { message: resumedMessage(ageMin, turns.length, answers.length) });
     }
     // Warn about missing content protection on old Windows builds
     if (isWindows && shouldProtect && !WIN_SUPPORTS_CONTENT_PROTECTION) {
@@ -1045,6 +1053,14 @@ async function setCapturing(active) {
   return false;
 }
 
+// "Resumed your meeting from 5 min ago: 12 transcript lines and 3 answers are back." Only what came back.
+function resumedMessage(ageMin, turnCount, answerCount) {
+  const lines = `${turnCount} transcript line${turnCount === 1 ? '' : 's'}`;
+  const answers = answerCount ? ` and ${answerCount} answer${answerCount === 1 ? '' : 's'}` : '';
+  const verb = turnCount === 1 && !answerCount ? 'is' : 'are';
+  return `Resumed your meeting from ${ageMin} min ago: ${lines}${answers} ${verb} back.`;
+}
+
 // -------- feature runner --------
 async function runFeature(mode, userText) {
   if (state.busy) return;
@@ -1139,6 +1155,7 @@ async function runFeature(mode, userText) {
     // The signal repeats at most every 5 s, which keeps the renderer's busy
     // failsafe from firing during a long think.
     let answerStarted = false;
+    let answerText = '';
     let thinkingSentAt = 0;
     const noteActivity = (kind) => {
       if (streamSettled) return;
@@ -1154,7 +1171,7 @@ async function runFeature(mode, userText) {
           system,
           turns: [{ role: 'user', text: built }],
           imageDataUrl,
-          onToken: (t) => { if (streamSettled) return; answerStarted = true; rearm(); send('llm:token', { text: t }); },
+          onToken: (t) => { if (streamSettled) return; answerStarted = true; answerText += t; rearm(); send('llm:token', { text: t }); },
           onActivity: noteActivity,
           signal: guard.signal,
           onResponse: settings.provider === publik.PUBLIK_PROVIDER ? (res) => publikNoteHeaders(res && res.headers) : undefined,
@@ -1169,6 +1186,8 @@ async function runFeature(mode, userText) {
       guard.clear();
     }
     send('llm:done', {});
+    // Kept with the open meeting, so a reopen shows it again (blind test r2 #10).
+    if (meetingMemory) meetingMemory.onAnswer({ ts: Date.now(), mode, userBubble, category, small: !!def.small, text: answerText });
     // The own key answered: it is not bad (any more).
     clearOwnKeyFailed(settings.provider);
     // Streams settle after their headers, so the charge is reconciled from
@@ -1637,6 +1656,18 @@ ipcMain.on('mouse:ignore', (_e, v) => {
   win.setIgnoreMouseEvents(mouseIgnored, { forward: true });
   if (mouseIgnored) startCursorWatch(); else stopCursorWatch();
 });
+// Copy for answers, the recap and the email (blind test r2b #25): the Copy button under each answer, and a
+// right-click menu with Copy on selected text and Cut / Copy / Paste in the question box.
+ipcMain.on('clipboard:write', (_e, text) => {
+  if (typeof text === 'string' && text.length <= 200_000) clipboard.writeText(text);
+});
+function contextMenuFor(params) {
+  if (params.isEditable) {
+    return [{ role: 'cut' }, { role: 'copy' }, { role: 'paste' }, { type: 'separator' }, { role: 'selectAll' }];
+  }
+  if (params.selectionText && params.selectionText.trim()) return [{ role: 'copy' }];
+  return [];
+}
 const MAX_SHAPE_RECTS = 16;
 ipcMain.on('window:shape', (_e, rects) => {
   if (!isLinux || !win || win.isDestroyed() || typeof win.setShape !== 'function') return;

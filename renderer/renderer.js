@@ -66,9 +66,12 @@
     const lines = text.split('\n');
     let html = '', inCode = false, inList = false, buf = [];
     const flushP = () => { if (buf.length) { html += '<p>' + inline(buf.join(' ')) + '</p>'; buf = []; } };
+    // Bold, then italics (*a* or _a_), so no raw "*" marks show (blind test r2 #37, r2b #24).
     const inline = (s) => esc(s)
       .replace(/`([^`]+)`/g, '<code>$1</code>')
-      .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+      .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+      .replace(/(^|[^*\w])\*(?!\s)([^*\n]+?)\*(?![*\w])/g, '$1<em>$2</em>')
+      .replace(/(^|[^_\w])_(?!\s)([^_\n]+?)_(?![_\w])/g, '$1<em>$2</em>');
     for (const raw of lines) {
       const line = raw;
       if (/^```/.test(line.trim())) {
@@ -77,6 +80,8 @@
         continue;
       }
       if (inCode) { html += esc(line) + '\n'; continue; }
+      // "# Title" to "###### Title": a bold heading line, never raw "#" marks (blind test r2 #37, r2b #24).
+      if (/^\s*#{1,6}\s+\S/.test(line)) { flushP(); if (inList) { html += '</ul>'; inList = false; } html += '<p class="md-h">' + inline(line.replace(/^\s*#{1,6}\s+/, '').replace(/\s+#+\s*$/, '')) + '</p>'; continue; }
       if (/^\s*[-*]\s+/.test(line)) { flushP(); if (!inList) { html += '<ul>'; inList = true; } html += '<li>' + inline(line.replace(/^\s*[-*]\s+/, '')) + '</li>'; continue; }
       if (line.trim() === '') { flushP(); if (inList) { html += '</ul>'; inList = false; } continue; }
       buf.push(line.trim());
@@ -144,6 +149,7 @@
     if (!aiEl) return;
     const raw = aiEl.dataset.raw || '';
     aiEl.innerHTML = renderMarkdown(raw);
+    addCopyButton(aiEl);
     aiEl = null; caretEl = null;
     scrollAnswerToEnd(); // the final text (or the honest message) can be taller
   }
@@ -1222,7 +1228,25 @@
     const title = last && last.caption ? last.caption.split('\n')[0].slice(0, 80) : 'Slide ' + count;
     showToast(`Slide ${count} captured · ${title}`, 3000);
   });
-  cue.on('llm:start', ({ userBubble, small, category }) => {
+  // A "Copy" button under each finished answer (blind test r2b #25: no way to copy an answer, the recap or
+  // the email). It copies the answer's own text through main (the clipboard needs no page permission there).
+  function addCopyButton(el) {
+    const group = el && el.parentNode;
+    if (!group || !(el.dataset.raw || '').trim()) return;
+    const btn = document.createElement('button');
+    btn.className = 'ai-copy';
+    btn.textContent = 'Copy';
+    btn.title = 'Copy this answer';
+    btn.addEventListener('click', () => {
+      // The text as shown (no "#" or "*" marks), so it pastes cleanly into an email.
+      cue.copyText(((typeof el.innerText === 'string' && el.innerText) || el.dataset.raw || '').trim());
+      btn.textContent = 'Copied';
+      setTimeout(() => { btn.textContent = 'Copy'; }, 1500);
+    });
+    group.appendChild(btn);
+  }
+  // One answer block: time, the question bubble, the category pill. The oldest block goes past MAX_RESPONSES.
+  function newResponseGroup({ userBubble, category, ts }) {
     responseCount++;
     if (responseCount > MAX_RESPONSES) {
       const oldest = messages.querySelector('.response-group');
@@ -1233,7 +1257,7 @@
     group.className = 'response-group';
     const sep = document.createElement('div');
     sep.className = 'response-sep';
-    sep.textContent = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    sep.textContent = new Date(ts || Date.now()).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
     group.appendChild(sep);
     if (userBubble) {
       const b = document.createElement('div');
@@ -1247,6 +1271,30 @@
       pill.textContent = category.charAt(0).toUpperCase() + category.slice(1);
       group.appendChild(pill);
     }
+    return group;
+  }
+  // The answers of a meeting resumed at launch (blind test r2 #10: they were lost while cue said "Resumed").
+  cue.on('answers:restore', ({ answers }) => {
+    const list = (answers || []).filter((a) => a && typeof a.text === 'string' && a.text.trim());
+    if (!list.length) return;
+    clearExample();
+    for (const a of list) {
+      const group = newResponseGroup(a);
+      const el = document.createElement('div');
+      el.className = 'ai-text' + (a.small ? ' small' : '');
+      el.dataset.raw = a.text;
+      el.innerHTML = renderMarkdown(a.text);
+      group.appendChild(el);
+      messages.appendChild(group);
+      addCopyButton(el);
+    }
+    // The start of the last answer in view, not its end (blind test r2 #34).
+    const last = messages.lastElementChild;
+    messages.scrollTop = last ? Math.max(0, last.offsetTop - messages.offsetTop) : messages.scrollHeight;
+  });
+  cue.on('llm:start', ({ userBubble, small, category }) => {
+    clearExample(); // the first real answer takes the example's place
+    const group = newResponseGroup({ userBubble, category });
     aiEl = document.createElement('div');
     aiEl.className = 'ai-text' + (small ? ' small' : '');
     aiEl.dataset.raw = '';
@@ -1329,7 +1377,13 @@
     el.dataset.actions = buttons.map((b) => b.dataset.kind || '').join(' ');
     el.classList.add('show');
     clearTimeout(statusTimer);
-    statusTimer = setTimeout(() => el.classList.remove('show'), buttons.length ? 30000 : 11000);
+    // It never closes under the pointer: closing moves the buttons below it up, so a click meant for one
+    // landed on another (blind test r2 #45, r2b #20). While the pointer is over the panel it stays.
+    const hide = () => {
+      if (document.querySelector('#panel:hover')) { statusTimer = setTimeout(hide, 1500); return; }
+      el.classList.remove('show');
+    };
+    statusTimer = setTimeout(hide, buttons.length ? 30000 : 11000);
   }
   // A toast that asked for Reconnect, a sign-in or a switch is stale once
   // publik is selected and its key is live again (smoke test v0.2.8: the old
@@ -2130,15 +2184,23 @@
 
   // ---- example conversation (matches the reference screenshot) ------------
   function showExample() {
+    // Real answers (a resumed meeting's) are never wiped for the example.
+    if (messages.querySelector('.response-group')) return;
     clearMessages();
+    // Labelled, so nobody reads it as an answer about their own call (blind test r2 #29, r2b #19).
+    const label = document.createElement('div');
+    label.className = 'example-label';
+    label.textContent = 'Example — your answers show here';
+    messages.appendChild(label);
     addUserBubble('What should I say?');
     const ai = document.createElement('div');
     ai.className = 'ai-text';
     ai.textContent = '“A discounted cash flow model values a company by projecting future free cash flows and discounting them to present value using the weighted average cost of capital.”';
     messages.appendChild(ai);
     // Marked so the sign-in prompt can take its place (renderSetupCta).
-    messages.querySelectorAll('.user-bubble, .ai-text').forEach((el) => el.classList.add('is-example'));
+    messages.querySelectorAll('.example-label, .user-bubble, .ai-text').forEach((el) => el.classList.add('is-example'));
   }
+  function clearExample() { messages.querySelectorAll('.is-example').forEach((node) => node.remove()); }
 
   // ---- global keys -------------------------------------------------------
   document.addEventListener('keydown', (e) => {

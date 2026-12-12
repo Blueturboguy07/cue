@@ -20,7 +20,8 @@ const DEFAULTS = {
   resumeWindowMs: 30 * 60 * 1000, // an open meeting whose last turn is older than this is treated as over
   minTurnsForNotes: 4,             // fewer than this is a false start, not a meeting worth notes
   maxMeetings: 50,                 // kept on disk; oldest are pruned
-  memoryCount: 3                   // summaries offered to prompts
+  memoryCount: 3,                  // summaries offered to prompts
+  maxAnswers: 20                   // answers kept per meeting (the panel shows at most 20)
 };
 
 function createMeetingMemory(opts) {
@@ -112,6 +113,29 @@ function createMeetingMemory(opts) {
       }
       store.update(last.id, { endedAt: lastTurnTs(last) }); // stale: close it, notes get caught up
       return [];
+    },
+
+    // The answers of the meeting that resumeOpen() picked up ([] when none). Blind test r2 #10: after a
+    // reopen the transcript came back but the answers and the recap did not, while cue said "Resumed".
+    resumedAnswers() {
+      return current && Array.isArray(current.answers) ? current.answers.slice() : [];
+    },
+
+    // A finished answer (What should I say?, Recap, Follow-up, an email, a typed question) of the meeting
+    // that is open now. Kept with the meeting, so a reopen shows it again. No open meeting: not kept.
+    onAnswer(answer) {
+      if (!current || !answer || typeof answer.text !== 'string' || !answer.text.trim()) return false;
+      const keep = {
+        ts: Number(answer.ts) || now(),
+        mode: String(answer.mode || ''),
+        userBubble: typeof answer.userBubble === 'string' ? answer.userBubble : null,
+        category: typeof answer.category === 'string' ? answer.category : null,
+        small: !!answer.small,
+        text: answer.text
+      };
+      const answers = (Array.isArray(current.answers) ? current.answers : []).concat(keep).slice(-cfg.maxAnswers);
+      store.update(current.id, { answers });
+      return true;
     },
 
     // Every live transcript turn lands here. A meeting opens on the first
