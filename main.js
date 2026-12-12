@@ -277,6 +277,7 @@ async function getWhisperOverview() {
 // the history sidebar can slide out left or right. Must match --main-w/--side-w in
 // styles.css. Saved windowX is the main column's x, not the window's.
 const MAIN_W = 700, SIDE_W = 300;
+const WINDOW_TITLE = isLinux ? 'cue' : 'Microsoft Edge Update';
 
 function saveWindowPosition() {
   if (!win || win.isDestroyed()) return;
@@ -372,11 +373,13 @@ function createWindow() {
     moveSaveTimer = setTimeout(saveWindowPosition, 500);
   });
 
-  win.setTitle('Microsoft Edge Update'); // set before load
+  // The disguised title keeps cue unnamed in task lists on macOS and Windows. Linux shows the title in the
+  // taskbar and cannot hide cue from screen shares anyway, so there it is plain "cue" (blind test r2 #33).
+  win.setTitle(WINDOW_TITLE); // set before load
 
   win.webContents.on('did-finish-load', () => {
     win.showInactive();
-    win.setTitle('Microsoft Edge Update');
+    win.setTitle(WINDOW_TITLE);
     if (restoredTurns.length) {
       // A meeting was in progress when cue last exited: put its transcript back
       // in the sidebar so Recap / Follow-up pick up where the conversation was.

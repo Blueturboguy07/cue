@@ -5,6 +5,10 @@
   const $ = (s) => document.querySelector(s);
   const isWindows = cue.platform === 'win32';
   const isMac = cue.platform === 'darwin';
+  const isLinux = cue.platform === 'linux';
+  // Shortcut hints: ⌘ on a Mac, Ctrl on Windows and Linux (blind test r2 #13: Linux showed ⌘ keys).
+  const ctrlKeys = !isMac;
+  document.documentElement.classList.add(`platform-${cue.platform}`);
 
   // Exiting must work before settings or provider setup has completed.
   const quitButton = $('#quit-btn');
@@ -488,7 +492,7 @@
     
     // FIX #10: Show undo hint when explicitly cleared
     if (showUndoHint && hadContent) {
-      const undoHint = isWindows ? 'Ctrl+Z to undo' : '⌘Z to undo';
+      const undoHint = ctrlKeys ? 'Ctrl+Z to undo' : '⌘Z to undo';
       showToast(`Cleared · ${undoHint}`, 2000);
     }
   }
@@ -608,7 +612,7 @@
   // FIX #4: Add tooltip with keyboard shortcuts to send button
   const sendBtn = document.getElementById('send-btn');
   if (sendBtn) {
-    const forceKey = isWindows ? 'Ctrl+Shift+A' : '⌘⇧A';
+    const forceKey = ctrlKeys ? 'Ctrl+Shift+A' : '⌘⇧A';
     sendBtn.title = `Send · ${forceKey} to force answer`;
   }
 
@@ -2306,14 +2310,16 @@
         { label: 'Open Microphone settings', action: () => cue.openPane('x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone') },
         { label: 'Open Screen Recording settings', action: () => cue.openPane('x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture') }
       ];
-  const assistShortcut = isWindows ? '<span class="kbd">Ctrl</span><span class="kbd">⇧</span><span class="kbd">↵</span>' : '<span class="kbd">⌘</span><span class="kbd">⇧</span><span class="kbd">↵</span>';
-  const sayShortcut = isWindows ? '<span class="kbd">Ctrl</span> <span class="kbd">↵</span>' : '<span class="kbd">⌘</span> <span class="kbd">↵</span>';
-  const quitShortcut = isWindows ? '<span class="kbd">Ctrl</span><span class="kbd">⇧</span><span class="kbd">X</span>' : '<span class="kbd">⌘</span><span class="kbd">⇧</span><span class="kbd">X</span>';
+  const assistShortcut = ctrlKeys ? '<span class="kbd">Ctrl</span><span class="kbd">⇧</span><span class="kbd">↵</span>' : '<span class="kbd">⌘</span><span class="kbd">⇧</span><span class="kbd">↵</span>';
+  const sayShortcut = ctrlKeys ? '<span class="kbd">Ctrl</span> <span class="kbd">↵</span>' : '<span class="kbd">⌘</span> <span class="kbd">↵</span>';
+  const quitShortcut = ctrlKeys ? '<span class="kbd">Ctrl</span><span class="kbd">⇧</span><span class="kbd">X</span>' : '<span class="kbd">⌘</span><span class="kbd">⇧</span><span class="kbd">X</span>';
   const OB_STEPS = [
     {
       icon: '👋',
       title: 'Welcome to cue',
-      body: 'cue is a private AI copilot that floats over your screen. It can see your screen, hear your meetings, and help you answer questions – while staying hidden from screen shares.',
+      body: isLinux
+        ? 'cue is a private AI copilot that floats over your screen. It can see your screen, hear your meetings, and help you answer questions. On Linux, screen shares show cue.'
+        : 'cue is a private AI copilot that floats over your screen. It can see your screen, hear your meetings, and help you answer questions – while staying hidden from screen shares.',
       welcome: true
     },
     {
@@ -2349,7 +2355,11 @@
   // under the buttons (smoke test v0.2.8: at 3 s a new user saw only a
   // welcome card, and the sign-in was on step 3 of 4). Opened as a dialog
   // (Settings, the overlay) it keeps its own title and full text.
-  const WELCOME_SUB = 'A private AI copilot over your screen. It sees your screen, hears your meetings, and stays hidden from screen shares.';
+  // Linux has no way to keep a window out of a screen share (main.js skips setContentProtection), so the line
+  // says what is true there (blind test r2 #12).
+  const WELCOME_SUB = isLinux
+    ? 'A private AI copilot over your screen. It sees your screen and hears your meetings. On Linux, screen shares show cue.'
+    : 'A private AI copilot over your screen. It sees your screen, hears your meetings, and stays hidden from screen shares.';
   function publikStep() {
     const c = publikState.copy.disclosure;
     // Already signed in (the guide reopened from the help icon): nothing to press.
@@ -2518,14 +2528,14 @@
     // R4: shortcut hints
     const sayHintEl = document.getElementById('say-shortcut-hint');
     const assistHintEl = document.getElementById('assist-shortcut-hint');
-    if (sayHintEl) sayHintEl.textContent = isWindows ? 'Ctrl+↵' : '⌘↵';
-    if (assistHintEl) assistHintEl.textContent = isWindows ? 'Ctrl+Shift+↵' : '⌘⇧↵';
+    if (sayHintEl) sayHintEl.textContent = ctrlKeys ? 'Ctrl+↵' : '⌘↵';
+    if (assistHintEl) assistHintEl.textContent = ctrlKeys ? 'Ctrl+Shift+↵' : '⌘⇧↵';
     const sayBtn = document.querySelector('.act[data-mode="say"]');
     const assistBtn = document.querySelector('.act[data-mode="assist"]');
-    if (sayBtn) sayBtn.title = isWindows
+    if (sayBtn) sayBtn.title = ctrlKeys
       ? 'Suggests what to say next based on the conversation (Ctrl+Enter)'
       : 'Suggests what to say next based on the conversation (⌘↵)';
-    if (assistBtn) assistBtn.title = isWindows
+    if (assistBtn) assistBtn.title = ctrlKeys
       ? 'Scans your screen and conversation to decide what you need (Ctrl+Shift+Enter)'
       : 'Scans your screen and conversation to decide what you need (⌘⇧↵)';
 
@@ -2535,12 +2545,16 @@
     // ms-settings:privacy-screenrecorder only exists on Windows 11.
     // On Windows 10, screen capture needs no permission — so replace the button
     // with a more helpful note instead of an invalid settings link.
-    if (isWindows && platformInfo.winBuild > 0 && platformInfo.winBuild < 22000) {
-      // Windows 10: update the onboarding screen recording button to be more helpful
+    // Windows has no screen recording switch for a desktop app (blind test r2 #19: the button did nothing on
+    // Windows 11 too), so the step asks only for the microphone.
+    if (isWindows) {
       const ob = OB_STEPS.find((st) => st.permissions);
       ob.buttons = ob.buttons.filter((b) => !b.label.toLowerCase().includes('screen'));
-      ob.body = 'cue needs microphone permission to hear you. Click the button below to open Windows microphone settings and allow cue.<br><br><strong>Screen capture works automatically on Windows 10</strong> — no additional permission needed.<ul><li><strong>Microphone</strong> — to hear you</li><li><strong>Screen recording</strong> — works automatically on Windows 10</li></ul><span class="ob-fine">You can also do this later in Windows Settings.</span>';
+      ob.body = 'cue needs microphone permission to hear you. Click the button below to open Windows microphone settings and allow cue.<br><br><strong>Screen capture works automatically on Windows</strong> — no additional permission needed.<ul><li><strong>Microphone</strong> — to hear you</li><li><strong>Screen</strong> — works automatically</li></ul><span class="ob-fine">You can also do this later in Windows Settings.</span>';
     }
+    // Linux has no permission switches for the microphone or the screen, and the macOS step had dead buttons
+    // there (blind test r2 #13): no permission step on Linux.
+    if (isLinux) OB_STEPS.splice(OB_STEPS.findIndex((st) => st.permissions), 1);
 
     smartBtn.classList.toggle('on', !!settings.smart);
     // Nothing can answer yet → the "Sign in with publik" prompt instead of the
@@ -2550,7 +2564,7 @@
     updateSendButtonState(); // Initialize send button state
 
     // Fix placeholder shortcut hint to match platform
-    if (isWindows) {
+    if (ctrlKeys) {
       placeholder.innerHTML = 'Ask about your screen or conversation, or <span class="keycap">Ctrl</span><span class="keycap">⇧</span><span class="keycap">⏎</span> for Smart assist';
     }
 

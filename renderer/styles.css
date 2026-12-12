@@ -189,6 +189,8 @@ html, body {
 /* ============================ Panel ============================ */
 #panel-wrap { position: relative; margin-top: 12px; width: 624px; }
 button:focus { outline: none; }
+/* A visible ring for keyboard focus only (blind test r2 #46: Tab moved focus with no sign of where). */
+button:focus-visible { outline: 2px solid rgba(96,165,250,0.95); outline-offset: 2px; }
 #live-dot {
   position: absolute; top: -3px; left: -5px; z-index: 4;
   width: 10px; height: 10px; border-radius: 50%;
@@ -941,3 +943,9 @@ button:focus { outline: none; }
 .cs-title { font-size: 15px; font-weight: 620; color: var(--tx-1); line-height: 1.35; }
 .cs-body { margin-top: 10px; color: var(--tx-mut); font-size: 12.5px; line-height: 1.5; white-space: pre-line; }
 .cs-actions { display: flex; gap: 10px; justify-content: center; margin-top: 18px; }
+
+/* Linux: no compositor blur, so a dimmed sheet backdrop showed as a grey box over part of the screen
+   (blind test r2 #47). The sheets keep their own card; the backdrop is clear there. */
+.platform-linux #settings-scrim, .platform-linux #onboard-scrim, .platform-linux #consent-scrim, .platform-linux #update-scrim {
+  background: transparent; -webkit-backdrop-filter: none; backdrop-filter: none;
+}
