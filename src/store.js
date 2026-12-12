@@ -5,6 +5,7 @@
 // unit tested without Electron; this file owns the schema, defaults and
 // public surface (getSettings/setSettings/etc.) as before.
 const { app } = require('electron');
+const fs = require('node:fs');
 const { createFileStore } = require('./settings-store-core');
 const { normalizeBaseUrl } = require('./openai-compatible');
 const credentials = require('./secure-credentials');
@@ -160,7 +161,11 @@ function load() {
   if (Object.keys(legacy).length) {
     credentials.save({ ...legacy, ...existing }); // throws rather than silently weakening storage
     for (const p of credentials.PROVIDERS) data.apiKeys[p] = '';
-    save();
+    // Prior files/backups contain raw credentials; prevent a .bak snapshot from retaining them.
+    for (const pathToRemove of [fileStore.mainPath(), fileStore.bakPath(), fileStore.tmpPath()]) {
+      try { fs.unlinkSync(pathToRemove); } catch (e) { if (e.code !== 'ENOENT') throw e; }
+    }
+    if (!save()) throw lastError;
   }
   data.apiKeys = { ...data.apiKeys, ...credentials.read() };
   if (data.provider === 'publik') data.provider = 'openai';
