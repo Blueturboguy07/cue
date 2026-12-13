@@ -58,6 +58,8 @@ module.exports = {
     // checks the merged one. `npm run dist:mac` still passes --x64 --arm64 for two single-arch zips.
     target: [{ target: "zip", arch: ["universal"] }],
     category: "public.app-category.productivity",
+    // cue's own icon (scripts/make-app-icon.py). Without it the app showed Electron's default atom icon.
+    icon: "build-resources/icon.icns",
     // With a real cert, let electron-builder discover it and apply the hardened
     // runtime (notarization is refused without it). Without one, identity:null
     // makes it skip signing rather than fail.
@@ -81,6 +83,8 @@ module.exports = {
   win: {
     target: [{ target: "nsis", arch: ["x64"] }],
     artifactName: "${productName}-win-${arch}.${ext}",
+    // cue.exe, the installer and the shortcuts (16 to 256 px; electron-builder needs the 256 px image).
+    icon: "build-resources/icon.ico",
     // electron-builder calls the sign hook for cue.exe, the uninstaller and cue-win-x64.exe; one
     // SHA-256 signature each (Azure Artifact Signing does not make SHA-1 signatures).
     ...windowsSigning,
@@ -102,6 +106,10 @@ module.exports = {
       { target: "deb", arch: ["x64", "arm64"] },
     ],
     category: "Utility",
+    // The AppImage and the .deb take one PNG for each size from this folder.
+    icon: "build-resources/icons",
+    // The icon of cue's windows in the panel (src/window-icon.js): Electron sets none on Linux.
+    extraResources: [{ from: "build-resources/icons/128x128.png", to: "cue-icon.png" }],
     maintainer: "Blueturboguy07 <114044325+Blueturboguy07@users.noreply.github.com>",
     synopsis: "AI copilot over your screen for meetings",
   },
