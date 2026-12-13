@@ -9,6 +9,8 @@
   // Shortcut hints: ⌘ on a Mac, Ctrl on Windows and Linux (blind test r2 #13: Linux showed ⌘ keys).
   const ctrlKeys = !isMac;
   document.documentElement.classList.add(`platform-${cue.platform}`);
+  // While cue is hidden from screen shares, no native tooltip (a window of its own, which captures show).
+  window.cueTips.install({ protect: !!cue.captureProtected, document, window, MutationObserver });
 
   // Exiting must work before settings or provider setup has completed.
   const quitButton = $('#quit-btn');

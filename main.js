@@ -120,6 +120,8 @@ const WIN_IS_LOCAL_CONSOLE_SESSION = !isWindows || process.env.SESSIONNAME === '
 function captureProtectionOn() {
   return !process.env.CUE_NO_PROTECT && WIN_IS_LOCAL_CONSOLE_SESSION && !isLinux && WIN_SUPPORTS_CONTENT_PROTECTION;
 }
+// Tells the main window's page (preload.js cue.captureProtected) that cue is kept out of captures.
+const CAPTURE_PROTECTED_ARG = '--cue-capture-protected';
 
 let permWin = null;
 // Windows never blocks startup on an unresolved permission (see app.whenReady()
@@ -340,7 +342,9 @@ function createWindow() {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false
+      sandbox: false,
+      // The page shows no native tooltips while cue is kept out of captures (renderer/tips.js says why).
+      additionalArguments: captureProtectionOn() ? [CAPTURE_PROTECTED_ARG] : []
     }
   };
 
