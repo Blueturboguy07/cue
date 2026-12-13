@@ -969,3 +969,9 @@ button:focus-visible { outline: 2px solid rgba(96,165,250,0.95); outline-offset:
 /* While a notice shows, the answer area gives up its room, so the panel bottom stays in the window
    (blind test r2 #40). */
 #panel-main:has(#cue-status.show) #messages { max-height: calc(50vh - 64px); }
+
+/* The hint that takes the place of a native tooltip while cue is hidden from screen shares (renderer/tips.js). */
+#cue-tip { position: fixed; z-index: 2147483647; pointer-events: none; max-width: 280px; padding: 4px 8px;
+  border-radius: var(--r-keycap); background: rgba(24,24,27,0.96); border: 1px solid var(--bd-strong); color: #fff;
+  font: 12px/1.35 var(--font); white-space: pre-line; box-shadow: 0 4px 14px rgba(0,0,0,0.35); }
+#cue-tip[hidden] { display: none; }

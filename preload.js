@@ -3,6 +3,8 @@ const platform = process.platform;
 
 contextBridge.exposeInMainWorld('cue', {
   platform,
+  // cue's window is kept out of captures (main.js captureProtectionOn): the page shows no native tooltips.
+  captureProtected: process.argv.includes('--cue-capture-protected'),
   settingsGet: () => ipcRenderer.invoke('settings:get'),
   settingsSet: (patch) => ipcRenderer.invoke('settings:set', patch),
   whisperModels: () => ipcRenderer.invoke('whisper:models'),
