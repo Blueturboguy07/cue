@@ -43,6 +43,15 @@ html, body {
   user-select: none;
 }
 
+/* While cue is hidden from screen shares (renderer.js adds the class), the pointer is the plain arrow over every
+   part of cue's window. A capture leaves cue's window out but shows the pointer, so a hand over a hidden control
+   (or an I-beam, or a resize shape) would show that something is there. No resize grip either: Chromium shows
+   the resize shape over a grip whatever the cursor rule says. */
+html.capture-protected, html.capture-protected *, html.capture-protected *::before, html.capture-protected *::after {
+  cursor: default !important;
+  resize: none !important;
+}
+
 /* ============================ Layout ============================ */
 /* Transparent window: no in-page background. You see your real screen behind the panel.
    Empty areas are made click-through from the renderer so they don't block your screen. */
