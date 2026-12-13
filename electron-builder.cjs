@@ -108,6 +108,8 @@ module.exports = {
     category: "Utility",
     // The AppImage and the .deb take one PNG for each size from this folder.
     icon: "build-resources/icons",
+    // The icon of cue's windows in the panel (src/window-icon.js): Electron sets none on Linux.
+    extraResources: [{ from: "build-resources/icons/128x128.png", to: "cue-icon.png" }],
     maintainer: "Blueturboguy07 <114044325+Blueturboguy07@users.noreply.github.com>",
     synopsis: "AI copilot over your screen for meetings",
   },

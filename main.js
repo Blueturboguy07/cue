@@ -77,6 +77,9 @@ const shortcutState = { assist: false, say: false, leetcode: false, quit: false 
 const isMac = process.platform === 'darwin';
 const isWindows = process.platform === 'win32';
 const isLinux = process.platform === 'linux';
+// Linux: cue's icon on every cue window (panel, window list, Alt+Tab). src/window-icon.js says why.
+const windowIcon = require('./src/window-icon');
+windowIcon.useLinuxWindowIcon({ app, iconPath: isLinux ? windowIcon.linuxWindowIconPath({ appDir: __dirname }) : null });
 
 // -------- Windows version helpers --------
 // WDA_EXCLUDEFROMCAPTURE (setContentProtection) requires Windows 10 build 19041+.
