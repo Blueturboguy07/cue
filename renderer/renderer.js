@@ -11,6 +11,8 @@
   document.documentElement.classList.add(`platform-${cue.platform}`);
   // While cue is hidden from screen shares, no native tooltip (a window of its own, which captures show).
   window.cueTips.install({ protect: !!cue.captureProtected, document, window, MutationObserver });
+  // ... and the plain arrow everywhere (styles.css html.capture-protected): captures show the pointer.
+  if (cue.captureProtected) document.documentElement.classList.add('capture-protected');
 
   // Exiting must work before settings or provider setup has completed.
   const quitButton = $('#quit-btn');
