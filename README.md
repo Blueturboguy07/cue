@@ -158,6 +158,9 @@ To use an OpenAI-compatible endpoint, select **Custom** and configure its Base U
 |---|---|---|
 | OpenClaw local gateway | `http://127.0.0.1:18789/v1` | `openclaw/default` |
 | Ollama | `http://127.0.0.1:11434/v1` | An installed Ollama model ID |
+| Rapid-MLX (Apple Silicon) | `http://127.0.0.1:8000/v1` | A model ID from `/v1/models`, e.g. `mlx-community/Qwen3.5-4B-MLX-4bit` |
+
+For Rapid-MLX, install it with `pip install rapid-mlx` (Python 3.12+) and start the server in its own terminal before you pick **Custom**: `rapid-mlx serve qwen3.5-4b-4bit --port 8000`. Official Rapid-MLX builds send anonymous usage metadata; run `rapid-mlx --no-telemetry serve qwen3.5-4b-4bit --port 8000` to turn that off.
 
 Your key is stored **only on your computer** (in `cue-data.json`) and is sent **only** to that provider. cue has no server of its own; the one thing it reports is the anonymous usage count described under [Privacy](#privacy).
 
