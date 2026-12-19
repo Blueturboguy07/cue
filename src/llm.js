@@ -731,20 +731,37 @@ async function streamOllama({ apiKey, model, system, turns, imageDataUrl, maxTok
     }
   });
 
-  let response;
-  try {
-    response = await fetch(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ model, messages, stream: true }),
-      ...(signal ? { signal } : {})
-    });
-  } catch (err) {
-    throw new Error(`Ollama fetch failed: ${err.message}. Is Ollama running at ${baseUrl}?`);
+  const post = async (msgs) => {
+    try {
+      return await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ model, messages: msgs, stream: true }),
+        ...(signal ? { signal } : {})
+      });
+    } catch (err) {
+      throw new Error(`Ollama fetch failed: ${err.message}. Is Ollama running at ${baseUrl}?`);
+    }
+  };
+
+  let response = await post(messages);
+
+  // A text-only model (qwen3:0.6b, llama3, ...) answers 400 "does not support
+  // multimodal" when the screenshot is attached. Ask again without it.
+  if (!response.ok && response.status === 400 && messages.some((m) => m.images)) {
+    let detail = '';
+    try { detail = await response.text(); } catch (_) { /* body unreadable */ }
+    if (/multimodal|image|vision/i.test(detail)) {
+      response = await post(messages.map(({ images, ...rest }) => rest));
+    } else {
+      throw new Error(`Ollama API error: ${response.status} ${response.statusText}${detail ? ` - ${detail.slice(0, 300)}` : ''}`);
+    }
   }
 
   if (!response.ok) {
-    throw new Error(`Ollama API error: ${response.status} ${response.statusText}`);
+    let detail = '';
+    try { detail = await response.text(); } catch (_) { /* body unreadable */ }
+    throw new Error(`Ollama API error: ${response.status} ${response.statusText}${detail ? ` - ${detail.slice(0, 300)}` : ''}`);
   }
 
   const decoder = new TextDecoder();
