@@ -1,0 +1,16 @@
+{
+  "key": "cue-20261207-58e970",
+  "app_slug": "cue",
+  "repo": "cue",
+  "platform": "windows",
+  "platforms": [
+    "windows"
+  ],
+  "base_sha": "b6bf2eab60f3ceb286ca12b055ba06e3d0a81ac5",
+  "fix_commit": "5b01faa055795bafe53208ad688db37bc7e53faf",
+  "population": "direct-download",
+  "break_id": null,
+  "oracle_sha256": "069000771000f655331c36e1617456ef677bb45221062af66aa4158ad288e7b5",
+  "blind_round": 1,
+  "blind": "pass"
+}
