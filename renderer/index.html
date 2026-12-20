@@ -114,6 +114,7 @@
       <div class="s-tabs">
         <button class="s-tab on" data-tab="keys" id="s-tab-main">🪙 publik</button>
         <button class="s-tab" data-tab="transcription">🔉 Audio</button>
+        <button class="s-tab" data-tab="resume">📄 Résumé</button>
         <button class="s-tab" data-tab="style">✨ Style</button>
         <button class="s-tab" data-tab="appearance">🌗 Appearance</button>
       </div>
@@ -265,6 +266,16 @@
         <div class="s-field"><span>Track slides</span><input id="slides-enabled" type="checkbox" style="width:auto;" /></div>
         <div class="s-field"><span>Check every (ms)</span><input id="slides-interval" type="number" min="1500" max="15000" step="500" value="3000" /></div>
         <div class="s-note">Captures a tiny hash every few seconds, captions only on stable change with your chat model. No images stored; clear with transcript.</div>
+      </div>
+
+      <!-- Tab: Résumé (restored Dec 2026: the README promised it, a user looked for it, the answer engine still uses it) -->
+      <div class="s-body s-tab-pane hidden" data-pane="resume">
+        <label class="s-label" for="resume-text">Résumé / professional background <span class="s-hint">optional · tailors career answers to you</span></label>
+        <div class="s-field s-upload"><button class="s-action" id="upload-resume-btn">Import PDF/DOCX</button><span class="s-filename" id="resume-filename"></span></div>
+        <textarea id="resume-text" rows="10" spellcheck="false" placeholder="Paste your résumé or a short professional background here."></textarea>
+        <div class="s-hint-block">
+          cue uses this as the factual reference for career questions and says when it does not cover a detail. Stored locally; sent only to the AI provider when cue answers. Clear the box and press Done to remove it.
+        </div>
       </div>
 
       <!-- Tab: Style -->

@@ -1469,6 +1469,15 @@
     counter.classList.toggle('over', n >= cap);
     counter.parentElement.classList.toggle('s-counter-warn', n >= cap - 100);
   }
+  const uploadResumeBtn = document.getElementById('upload-resume-btn');
+  if (uploadResumeBtn) uploadResumeBtn.addEventListener('click', async () => {
+    const res = await cue.pickProfileDocument();
+    if (!res || res.canceled) return;
+    if (res.error) { showStatus('Résumé import failed: ' + res.error); return; }
+    $('#resume-text').value = res.text || '';
+    $('#resume-filename').textContent = res.fileName || '';
+    showStatus('Imported ' + res.fileName + '. Press Done to keep it.');
+  });
   const aiRulesEl = document.getElementById('ai-rules');
   if (aiRulesEl) aiRulesEl.addEventListener('input', updateAiRulesCounter);
   function updateSmartTooltip() {
@@ -1927,6 +1936,8 @@
     const slidesInterval = $('#slides-interval');
     if (slidesInterval) slidesInterval.value = slidesCfg.intervalMs || 3000;
     // Style tab
+    // Résumé tab
+    $('#resume-text').value = settings.resumeText || '';
     $('#ai-rules').value = settings.aiRules || '';
     updateAiRulesCounter();
     // Appearance tab
@@ -2210,6 +2221,8 @@
       settings.slides.intervalMs = Math.max(1500, Math.min(15000, v));
     }
     // Style tab
+    // Résumé tab
+    settings.resumeText = $('#resume-text').value.trim();
     settings.aiRules = $('#ai-rules').value.trim();
     // Appearance tab
     const opacitySlider = $('#s-opacity-slider');
