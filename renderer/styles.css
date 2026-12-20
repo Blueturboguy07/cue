@@ -516,7 +516,7 @@ button:focus-visible { outline: 2px solid rgba(96,165,250,0.95); outline-offset:
 /* Tab bar */
 .s-tabs { display: flex; gap: 4px; margin-bottom: 12px; flex-shrink: 0; overflow-x: auto; }
 .s-tab {
-  flex: 1; min-width: 72px; padding: 7px 4px; border-radius: var(--r-8);
+  flex: 1 1 auto; min-width: 0; padding: 7px 6px; border-radius: var(--r-8);
   border: 1px solid rgba(255,255,255,0.10); background: rgba(255,255,255,0.03);
   color: var(--tx-mut); font-size: 12px; font-weight: 500; font-family: var(--font);
   cursor: pointer; transition: all 140ms ease; white-space: nowrap;
@@ -645,6 +645,9 @@ button:focus-visible { outline: 2px solid rgba(96,165,250,0.95); outline-offset:
 
 /* AI rules textarea + counter + hint block */
 #ai-rules { min-height: 180px; line-height: 1.5; }
+/* Résumé tab */
+#resume-text { min-height: 180px; }
+.s-upload .s-filename { width: auto; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .s-counter { display: flex; justify-content: flex-end; font-size: 11px; color: var(--tx-mut); margin-top: -4px; }
 .s-counter #ai-rules-count { font-variant-numeric: tabular-nums; }
 .s-counter.s-counter-warn { color: #F5B547; }

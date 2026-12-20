@@ -182,7 +182,7 @@ cue keeps what it hears. Every transcript turn is saved to `meetings.json` in cu
 
 ### Optional — tailor answers to your background
 
-In **Settings**, paste your résumé or professional background into **Résumé / professional background**. cue uses it as the factual reference for career-related answers and says when the résumé does not provide a detail. You can clear it anytime.
+In **Settings → 📄 Résumé**, paste your résumé or professional background into **Résumé / professional background** (or press **Import PDF/DOCX**), then press **Done**. cue uses it as the factual reference for career-related answers and says when the résumé does not provide a detail. You can clear it anytime.
 
 ### Step 3 — The Zoom setting (only needed for Zoom)
 
