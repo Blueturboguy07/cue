@@ -1612,8 +1612,12 @@
       // mint failed) does the toast say what happened.
       btn.addEventListener('click', async () => {
         btn.disabled = true;
-        if (!(await reconnectPublik())) showReconnectResult(publikState);
-        renderSetupCta();
+        try {
+          if (!(await reconnectPublik())) showReconnectResult(publikState);
+          renderSetupCta();
+        } finally {
+          btn.disabled = false;
+        }
       });
     } else if (action.kind === 'disclosure') {
       btn.textContent = 'Sign in with publik';
@@ -1714,6 +1718,14 @@
   // only made the key: the person had to press a second button, and cue did
   // not see the sign-in until the next answer (smoke test v0.2.9).
   async function reconnectPublik() {
+    // Disconnect clears disclosureAccepted while an older Reconnect toast can
+    // still be on screen; publik:reconnect refuses before consent, so route
+    // through signInWithPublik instead.
+    if (publikState && !publikState.disclosureAccepted) {
+      if (!publikState.available) return false;
+      await signInWithPublik();
+      return true;
+    }
     publikState = await cue.publikReconnect();
     renderPublikBlock();
     return openClaimLink();
