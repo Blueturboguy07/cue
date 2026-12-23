@@ -531,7 +531,7 @@ function doneWatcher() {
   return { seen, fetch: watchedFetch };
 }
 
-async function streamOpenAI({ apiKey, baseURL, model, system, turns, imageDataUrl, maxTokens, onToken, onActivity, onResponse, lengthCut, signal, watchDone }) {
+async function streamOpenAI({ apiKey, baseURL, model, system, turns, imageDataUrl, maxTokens, useMaxCompletionTokens, onToken, onActivity, onResponse, lengthCut, signal, watchDone }) {
   const OpenAI = require('openai');
   const watcher = watchDone ? doneWatcher() : null;
   const client = new OpenAI({ apiKey, ...(baseURL ? { baseURL } : {}), ...(watcher ? { fetch: watcher.fetch } : {}) });
@@ -551,7 +551,8 @@ async function streamOpenAI({ apiKey, baseURL, model, system, turns, imageDataUr
   });
   // signal: when cue stops waiting (watchdog, caption timer), the request is
   // cancelled too, so the provider stops generating and billing it.
-  const pending = client.chat.completions.create({ model, messages, stream: true, max_tokens: maxTokens }, requestOptions(signal));
+  const tokenCap = useMaxCompletionTokens ? { max_completion_tokens: maxTokens } : { max_tokens: maxTokens };
+  const pending = client.chat.completions.create({ model, messages, stream: true, ...tokenCap }, requestOptions(signal));
   let stream;
   if (typeof onResponse === 'function' && pending && typeof pending.withResponse === 'function') {
     // The gateway stamps x-publik-* headers at admission; hand the raw
@@ -712,7 +713,7 @@ async function streamGemini({ apiKey, model, system, turns, imageDataUrl, maxTok
   return settleAnswer(answer.finish(stop, { cutShort: !!(signal && signal.aborted) }), onToken, lengthCut);
 }
 
-async function streamOllama({ apiKey, model, system, turns, imageDataUrl, maxTokens, onToken, signal }) {
+async function streamOllama({ apiKey, model, system, turns, imageDataUrl, maxTokens, onToken, onActivity, signal }) {
   const baseUrl = apiKey || 'http://localhost:11434';
   const url = `${baseUrl.replace(/\/$/, '')}/api/chat`;
 
@@ -767,6 +768,15 @@ async function streamOllama({ apiKey, model, system, turns, imageDataUrl, maxTok
   const decoder = new TextDecoder();
   let full = '';
   let buffer = '';
+  const handleOllamaData = (data) => {
+    if (data && data.message && data.message.content) {
+      if (typeof onActivity === 'function') { try { onActivity('text'); } catch {} }
+      full += data.message.content;
+      onToken(data.message.content);
+    } else if (data && data.message && data.message.thinking) {
+      if (typeof onActivity === 'function') { try { onActivity('thinking'); } catch {} }
+    }
+  };
   for await (const chunk of response.body) {
     buffer += decoder.decode(chunk, { stream: true });
     const lines = buffer.split('\n');
@@ -774,11 +784,7 @@ async function streamOllama({ apiKey, model, system, turns, imageDataUrl, maxTok
     for (const line of lines) {
       if (!line.trim()) continue;
       try {
-        const data = JSON.parse(line);
-        if (data.message && data.message.content) {
-          full += data.message.content;
-          onToken(data.message.content);
-        }
+        handleOllamaData(JSON.parse(line));
       } catch (e) {
         // ignore
       }
@@ -786,11 +792,7 @@ async function streamOllama({ apiKey, model, system, turns, imageDataUrl, maxTok
   }
   if (buffer.trim()) {
     try {
-      const data = JSON.parse(buffer);
-      if (data.message && data.message.content) {
-        full += data.message.content;
-        onToken(data.message.content);
-      }
+      handleOllamaData(JSON.parse(buffer));
     } catch (e) { }
   }
   return full;
@@ -809,6 +811,51 @@ async function streamOllama({ apiKey, model, system, turns, imageDataUrl, maxTok
 const PUBLIK_THINKING_HEADROOM = { fast: 2048, smart: 4096 };
 function publikOutputCap(visibleTokens, model) {
   const room = model === publik.DEFAULT_MODELS.fast ? PUBLIK_THINKING_HEADROOM.fast : PUBLIK_THINKING_HEADROOM.smart;
+  return visibleTokens + room;
+}
+
+// Own-key reasoning models count thinking tokens inside the output cap too:
+// - openai / azure: o1, o3, o4, gpt-5+ count hidden reasoning tokens inside
+//   max_completion_tokens (and OpenAI rejects legacy max_tokens on them).
+// - deepseek, groq, cerebras, minimax, custom: thinking models count reasoning
+//   and visible tokens together inside max_tokens.
+// - anthropic: thinking is off by default when no thinking object is sent, so
+//   cue's Anthropic calls spend 0 thinking tokens and keep the visible cap.
+// - gemini: already handled by geminiGenerationConfig (maxOutputTokens).
+// - ollama: streamOllama omits num_predict, so cue does not cap local reasoning.
+// Ordinary non-thinking models keep their exact visible cap so short answers
+// do not become longer or cost more.
+const OPENAI_COMPLETION_TOKENS_MODEL_RE = /^(?:o[134](?:[-.]|$)|gpt-[5-9](?:[-.]|$))/i;
+const NON_THINKING_VARIANT_RE = /(?:^|[-_.])(?:chat|non-?thinking)(?:[-_.]|$)/i;
+const INSTRUCT_VARIANT_RE = /(?:^|[-_.])instruct(?:[-_.]|$)/i;
+const EXPLICIT_THINKING_TAG_RE = /(?:^|[-_.])(?:thinking|reasoner|reasoning|qwq|r1)(?:[-_.:]|$)/i;
+const THINKING_FAMILY_RE = /^(?:o[134](?:[-.]|$)|gpt-[5-9](?:[-.]|$)|gpt-oss(?:[-.]|$)|deepseek-(?:v4-pro|r1|reasoner)(?:[-.]|$)|qwen-?3(?:\.\d+)?(?:[-.:]|$)|minimax-m[1-9](?:[.-]|$)|(?:zai-)?glm-(?:4\.[5-9]|[5-9])(?:[-.]|$)|mimo-v2(?:[-.]|$)|magistral(?:[-.]|$))/i;
+
+function bareModelId(model) {
+  return String(model || '').trim().toLowerCase().replace(/^[^/]+\//, '');
+}
+
+function usesMaxCompletionTokens(provider, model) {
+  if (provider === 'azure') return true;
+  if (provider !== 'openai') return false;
+  return OPENAI_COMPLETION_TOKENS_MODEL_RE.test(bareModelId(model));
+}
+
+function isThinkingModel(provider, model) {
+  if (provider === PUBLIK_PROVIDER) return true;
+  if (provider === 'gemini') return true;
+  if (provider === 'anthropic' || provider === 'ollama') return false;
+  const bare = bareModelId(model);
+  if (!bare) return false;
+  if (NON_THINKING_VARIANT_RE.test(bare)) return false;
+  if (EXPLICIT_THINKING_TAG_RE.test(bare)) return true;
+  if (INSTRUCT_VARIANT_RE.test(bare)) return false;
+  return THINKING_FAMILY_RE.test(bare);
+}
+
+function ownKeyOutputCap(visibleTokens, { provider, model, smart, hasImage }) {
+  if (!isThinkingModel(provider, model)) return visibleTokens;
+  const room = (smart || hasImage) ? PUBLIK_THINKING_HEADROOM.smart : PUBLIK_THINKING_HEADROOM.fast;
   return visibleTokens + room;
 }
 
@@ -919,6 +966,17 @@ function createLLM(settings) {
       } else {
         // Own keys: the request carries no publik-only fields.
         delete args.watchDone;
+        if (provider !== 'gemini') {
+          args.maxTokens = ownKeyOutputCap(visibleTokens, {
+            provider,
+            model: useModel,
+            smart: !!settings.smart,
+            hasImage: !!args.imageDataUrl
+          });
+        }
+        if (provider === 'openai' && usesMaxCompletionTokens(provider, useModel)) {
+          args.useMaxCompletionTokens = true;
+        }
       }
       // publik branches return an Error carrying `.action`; the string
       // branches keep working unchanged.
@@ -992,6 +1050,9 @@ module.exports = {
   isNotFoundError,
   geminiGenerationConfig,
   publikOutputCap,
+  ownKeyOutputCap,
+  isThinkingModel,
+  usesMaxCompletionTokens,
   PUBLIK_THINKING_HEADROOM,
   LENGTH_EMPTY_MESSAGE,
   EMPTY_ANSWER_MESSAGE,
