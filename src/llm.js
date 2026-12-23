@@ -313,11 +313,20 @@ function unsupportedImageError(provider, model) {
   return err;
 }
 
+// A text-only model refuses a picture in one of two ways. Either it wants
+// content as one string, and each server words that differently: "'messages.1.content' :
+// value must be a string" (Groq), "messages[1].content must be a string",
+// "'messages[1].content': expected a string, got an array instead." (OpenAI).
+// "got null" is an empty message, not a picture.
+const CONTENT_MUST_BE_STRING_RE = /\bcontent['"`]?\s*:?\s*(?:value\s+)?(?:must be|should be|expected)\s+a\s+(?:valid\s+)?string(?!,?\s+(?:but\s+)?got\s+null)/i;
+// Or it says that it takes no pictures. An unsupported image format is another problem.
+const NO_IMAGE_SUPPORT_RE = /does not support (?:image|images|vision|multimodal)\b(?!\s+format)|\b(?:images?|image_urls?|vision|multimodal)(?:\s+(?:inputs?|content|data|requests?|urls?))?\s+(?:(?:is|are)\s+)?not supported|missing data required for image input/i;
+
 function isUnsupportedImageError(error) {
   const status = error && (error.status || error.statusCode || error.response?.status);
   if (status && status !== 400 && status !== 422) return false;
   const rawMessage = (error && (error.message || String(error))) || '';
-  return /messages\[\d+\]\.content must be a string|does not support (?:image|images|vision|multimodal)|image(?:_url)? (?:is )?not supported|multimodal (?:input|data|requests?) (?:is |are )?not supported|missing data required for image input/i.test(rawMessage);
+  return CONTENT_MUST_BE_STRING_RE.test(rawMessage) || NO_IMAGE_SUPPORT_RE.test(rawMessage);
 }
 
 function stripDataUrl(dataUrl) {
