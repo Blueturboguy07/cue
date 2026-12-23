@@ -208,12 +208,13 @@ function buildInterviewContext(settings, mode, transcript) {
           clip(stories.trim(), 2000) + '\n' +
           'IMPORTANT: When answering behavioral questions, use these real stories. ' +
           'Structure your answer: Situation → Task → Action → Result. ' +
-          'Be specific, use numbers/metrics when available, keep it under 2 minutes spoken.'
+          'Be specific, use their numbers exactly as written, keep it under 2 minutes spoken.'
         );
       } else {
         blocks.push(
-          '(No STAR stories provided — construct a plausible story from the candidate\'s experience above. ' +
-          'Be specific and grounded, avoid generic statements.)'
+          // Blind test r2 #11 / r2b #8: the old "construct a story" line made up employers and results.
+          '(No STAR stories provided — build the answer only from what the candidate said and their experience above. ' +
+          'Where a fact is missing, put a short blank in square brackets such as [your example] or [your result]; never invent one.)'
         );
       }
       if (workStyle) blocks.push('Work Style / Values:\n' + clip(workStyle, 400));

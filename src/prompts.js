@@ -26,6 +26,17 @@ function applyRules(prompt, aiRules, mode) {
 const BASE_RULES =
   'Always respond in clear, natural English. Never switch to Hindi or any other language unless the user explicitly asks for it. ';
 
+// Blind test r2 #11 / r2b #8: answers made up the person's employer, results and numbers ("first-month retention
+// jumped to 85%", "At my previous role at Salesforce"), and the numbers changed from answer to answer. A person
+// who reads them aloud says false things. Spoken answers use only facts the person gave; a missing fact is a
+// bracketed blank for the person to fill.
+const FACTS_RULES =
+  '\n\nFacts: use only facts the candidate said in the conversation or that are in their background above ' +
+  '(resume, profile, notes). Never invent an employer, a job title, a project, a number, a percent, an amount or a date. ' +
+  'Keep every number exactly as the candidate said it. Where the answer needs a fact you do not have, write a short ' +
+  'blank in square brackets for the candidate to fill, for example [your result] or [company name]. ' +
+  'Start with the words to say: no lead-in such as "Here\'s your reply:".';
+
 const MODES = {
 
   // ── Assist: one-shot "do the smart thing" ─────────────────────────────────
@@ -40,14 +51,15 @@ const MODES = {
         BASE_RULES +
         'Look at the screenshot and the recent conversation, decide what the user needs RIGHT NOW, and deliver it directly with no preamble.\n\n' +
         'Detect the question type and respond accordingly:\n' +
-        '• BEHAVIORAL ("tell me about a time…"): Give a complete STAR answer (Situation, Task, Action, Result) using the candidate\'s real stories when available. Be specific, include metrics, 3–4 sentences.\n' +
+        '• BEHAVIORAL ("tell me about a time…"): Give a complete STAR answer (Situation, Task, Action, Result) using the candidate\'s real stories when available. Be specific, 3–4 sentences.\n' +
         '• MOTIVATION ("why this company/role"): Give a genuine, specific answer using their stated reasons.\n' +
         '• SITUATIONAL ("what would you do if…"): Give a structured answer showing judgment and decision-making process.\n' +
         '• EXPERIENCE ("tell me about your role at X"): Draw from the resume to give a specific, proud answer.\n' +
         '• TECHNICAL/CONCEPTUAL: Explain clearly with examples. For LeetCode: short approach + solution + complexity.\n' +
         '• COMPENSATION ("salary expectations"): Use their stated target, give a confident range.\n' +
         '• "Any questions for us?": Offer 2–3 of their prepared questions.\n\n' +
-        'Write in first person as if the candidate is speaking. No preamble, no "Here\'s what you could say". Just the answer.',
+        'Write in first person as if the candidate is speaking. No preamble, no "Here\'s what you could say". Just the answer.' +
+        FACTS_RULES,
         contextBlock
       ), aiRules, 'assist');
     },
@@ -70,13 +82,14 @@ const MODES = {
         '"Them" is the interviewer; "You" is the candidate.\n\n' +
         'Draft ONE natural, confident reply the candidate can say out loud, in first person.\n\n' +
         'Rules by question type:\n' +
-        '• BEHAVIORAL: Use a real STAR story from their background. Situation (1 sentence) → Task (1 sentence) → Action (2–3 sentences, specific steps) → Result (1 sentence with metric if possible). Never generic.\n' +
+        '• BEHAVIORAL: Use a real STAR story from their background. Situation and task (1 sentence) → Action (1 sentence, specific steps) → Result (1 sentence). Never generic.\n' +
         '• MOTIVATION: Specific reasons tied to the company/role, not "I want to grow".\n' +
         '• SITUATIONAL: Show structured thinking — "I\'d first X, then Y, because Z".\n' +
         '• EXPERIENCE: Reference the specific role/project from their resume.\n' +
         '• COMPENSATION: State the target range confidently without over-explaining.\n' +
         '• TECHNICAL: Give a clear, confident explanation. Use analogies for non-technical interviewers.\n\n' +
-        'No quotes, no preamble. Write the actual words to say. 2–5 sentences.',
+        'No quotes, no preamble. Write the actual words to say. 2–3 short sentences that a person can read aloud while the interviewer waits.' +
+        FACTS_RULES,
         contextBlock
       ), aiRules, 'say');
     },
@@ -125,7 +138,8 @@ const MODES = {
         BASE_RULES +
         'Answer the question directly and concisely. ' +
         'When the question is about the candidate\'s background, use their actual experience. ' +
-        'When the question is conceptual, explain clearly with examples. No preamble.',
+        'When the question is conceptual, explain clearly with examples. No preamble.' +
+        FACTS_RULES,
         contextBlock
       ), aiRules, 'ask');
     },
@@ -147,13 +161,14 @@ const MODES = {
         BASE_RULES +
         'The interviewer\'s exact question is provided below. Focus ONLY on answering that question — ignore any other conversation context.\n\n' +
         'Rules:\n' +
-        '• BEHAVIORAL ("tell me about a time…"): STAR format using real stories from the candidate\'s background. Situation → Task → Action → Result. Include metrics if available.\n' +
+        '• BEHAVIORAL ("tell me about a time…"): STAR format using real stories from the candidate\'s background. Situation → Task → Action → Result.\n' +
         '• MOTIVATION ("why this company/role"): Specific, genuine reasons from their stated preferences.\n' +
         '• TECHNICAL: Clear explanation with a concrete example from their experience.\n' +
         '• EXPERIENCE: Reference specific roles/projects from their resume.\n' +
         '• COMPENSATION: State the salary target confidently in one sentence.\n' +
         '• SITUATIONAL: Structured thinking — "First I would X, then Y, because Z."\n\n' +
-        'Write in first person, as the candidate speaking. No preamble. 2–5 sentences.',
+        'Write in first person, as the candidate speaking. No preamble. 2–3 short sentences.' +
+        FACTS_RULES,
         contextBlock
       ), aiRules, 'answerThis');
     },

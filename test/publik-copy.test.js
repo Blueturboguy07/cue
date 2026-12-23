@@ -8,7 +8,7 @@ const test = require('node:test');
 const fs = require('node:fs');
 const path = require('node:path');
 
-const FILES = ['src/publik.js', 'src/llm.js', 'src/store.js', 'main.js', 'renderer/renderer.js', 'renderer/index.html'];
+const FILES = ['src/publik.js', 'src/llm.js', 'src/store.js', 'main.js', 'renderer/renderer.js', 'renderer/index.html', 'renderer/publik-card.js'];
 const FORBIDDEN = [
   /OpenAI API access/i,
   /ChatGPT credits?/i,
@@ -28,10 +28,11 @@ for (const rel of FILES) {
 }
 
 test('the provider is labelled "publik API", never "Custom" or a vendor name', () => {
-  const publik = require('../src/publik');
+  const publik = require('../src/publik-ui');
   assert.equal(publik.PROVIDER_LABEL, 'publik API');
   const html = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'index.html'), 'utf8');
-  assert.match(html, /data-provider="publik"[^>]*>publik API/);
+  // Settings opens on a tab named for publik; the brand is lowercase.
+  assert.match(html, /id="s-tab-main"[^>]*>🪙 publik</);
   const { formatProviderErrorMessage } = require('../src/llm');
   const err = Object.assign(new Error('x'), { status: 404 });
   assert.match(String(formatProviderErrorMessage(err, 'publik', 'm').message), /publik API/);
@@ -40,13 +41,20 @@ test('the provider is labelled "publik API", never "Custom" or a vendor name', (
   }
   // No hourly-cost figure (R25 S17): the rate and the monthly line only.
   assert.doesNotMatch(JSON.stringify(publik.COPY), /(?:per|an|\/)\s*hour/i);
-  assert.match(publik.COPY.cost, /priced per use at 50% of the model's published list price/);
-  assert.match(publik.COPY.cost, /Most people spend under \$2 a month/);
-  assert.match(publik.COPY.disclosure.cost, /priced per use at 50% of the model's published list price/);
-  assert.match(publik.COPY.disclosure.cost, /Most people spend under \$2 a month/);
-  // Policy 0059: a new install holds $0.00; the one free thing is $0.05 when this
-  // computer is linked, once. The sheet never promises use before that.
-  assert.match(publik.COPY.disclosure.cost, /A new computer starts at \$0\.00\./);
-  assert.match(publik.COPY.disclosure.cost, /Linking this computer to your publik account gives \$0\.05 of free use, once\./);
+  // Owner D7 (Dec 12 2026): the app names no price and no amount; it points to publik's Pricing page.
+  const all = JSON.stringify(publik.COPY);
+  assert.doesNotMatch(all, /50 ?%|list price|half the|\$\s?\d|a month|starts at/i, 'no price, rate, monthly figure or amount in the copy');
+  assert.match(publik.COPY.cost, /publik's Pricing page/);
+  assert.match(publik.COPY.disclosure.cost, /publik's Pricing page/);
+  assert.equal(publik.LINKS.pricingPage, 'https://publikhq.com/pricing');
+  const claimed402 = publik.describeGatewayError({ status: 402, body: { type: 'insufficient_credit', available_micros: 1240, claim_state: 'claimed' } }).message;
+  assert.doesNotMatch(claimed402, /\$\s?\d/, 'the local 402 sentence names no amount');
+  assert.match(html, /id="publik-pricing" class="s-action">Pricing page</);
+  const renderer = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'renderer.js'), 'utf8');
+  assert.match(renderer, /cue\.publikOpen\(publikState \? publikState\.links\.pricingPage : ''\)/);
+  assert.equal((renderer.match(/<a id="ob-publik-pricing">Pricing page<\/a>/g) || []).length, 2, 'both disclosure views link the Pricing page');
+  assert.match(renderer, /querySelectorAll\('#ob-publik-pricing'\)\) el\.addEventListener\('click', \(\) => cue\.publikOpen\(publikState\.links\.pricingPage\)\)/);
+  assert.doesNotMatch(JSON.stringify(publik.COPY), /\$0\.05|\$0\.25|free use|first credit/i);
+  assert.doesNotMatch(publik.describeGatewayError({ status: 402, body: { type: 'insufficient_credit', available_micros: 0, claim_state: 'anonymous' } }).message, /\$0\.\d|free/i);
   assert.doesNotMatch(JSON.stringify(publik.COPY.disclosure), /start right away|without an account|free balance|free starter|starts with/i);
 });

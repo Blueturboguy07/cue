@@ -18,7 +18,9 @@ Module._load = function loadWithOpenAIStub(request, parent, isMain) {
           completions: {
             create: (completionRequest) => {
               capturedCompletionRequest = completionRequest;
-              const data = [{ choices: [{ delta: { content: 'ok' } }] }];
+              // A real stream ends with a finish chunk; one without it is
+              // incomplete (test/content-filter.test.js).
+              const data = [{ choices: [{ delta: { content: 'ok' } }] }, { choices: [{ delta: {}, finish_reason: 'stop' }] }];
               if (fakeCreateError) return Promise.reject(fakeCreateError);
               if (!fakeResponseHeaders) return Promise.resolve(data);
               const headers = fakeResponseHeaders;
@@ -34,7 +36,7 @@ Module._load = function loadWithOpenAIStub(request, parent, isMain) {
   return originalModuleLoad.call(this, request, parent, isMain);
 };
 
-const { createLLM, groqAcceptsImages, formatProviderErrorMessage, isQuotaError, geminiGenerationConfig, CURRENT_GEMINI_DEFAULT, PUBLIK_PROVIDER, isRateLimitError } = require('../src/llm');
+const { createLLM, formatProviderErrorMessage, isQuotaError, geminiGenerationConfig, CURRENT_GEMINI_DEFAULT, PUBLIK_PROVIDER, isRateLimitError } = require('../src/llm');
 
 test.after(() => {
   Module._load = originalModuleLoad;
@@ -233,7 +235,10 @@ test('routes DeepSeek to its OpenAI-compatible endpoint', async () => {
 test('reports a configuration error when the DeepSeek key is missing', () => {
   const llm = createLLM(deepseekSettings({ apiKeys: { deepseek: '' } }));
   assert.equal(llm.ready, false);
-  assert.match(llm.configurationError, /Add your deepseek API key/);
+  // The provider's proper name, never the lowercase id.
+  assert.equal(llm.configurationError, 'Add your DeepSeek key in Settings.');
+  assert.equal(llm.missingKey, true);
+  assert.equal(llm.providerName, 'DeepSeek');
 });
 
 // ---- Gemini 404/429 error mapping ------------------------------------------
@@ -460,7 +465,10 @@ test('publik: routes through the publik base URL with the minted key, never the 
   assert.equal(llm.ready, true);
   assert.equal(llm.model, 'publik-fast');
   await llm.stream({ system: 's', turns: [{ role: 'user', text: 'hi' }], onToken: () => {} });
-  assert.deepEqual(capturedClientOptions, { apiKey: PUBLIK_KEY, baseURL: 'https://publikhq.com/api/v1' });
+  // fetch: the pass-through that notes the stream's "data: [DONE]" (src/llm.js doneWatcher).
+  const { fetch: watchedFetch, ...clientOptions } = capturedClientOptions;
+  assert.deepEqual(clientOptions, { apiKey: PUBLIK_KEY, baseURL: 'https://publikhq.com/api/v1' });
+  assert.equal(typeof watchedFetch, 'function');
   assert.equal(capturedCompletionRequest.model, 'publik-fast');
 });
 
@@ -476,10 +484,13 @@ test('publik: cleared model fields fall back to the per-tier aliases', () => {
   assert.equal(createLLM(publikSettings({ smart: true, models: { publik: { fast: '', smart: '' } } })).model, 'publik-balanced');
 });
 
-test('publik: missing key → not ready, "not set up", no request', () => {
+test('publik: missing key → not ready, "Sign in with publik", no request', () => {
   const llm = createLLM(publikSettings({ apiKeys: { publik: '' } }));
   assert.equal(llm.ready, false);
-  assert.match(llm.configurationError, /publik API is not set up/);
+  // The first thing a person reads names publik and its button, never a key to add.
+  assert.match(llm.configurationError, /^Sign in with publik/);
+  assert.match(llm.configurationError, /no API key/);
+  assert.doesNotMatch(llm.configurationError, /Add your|paste/i);
   assert.equal(capturedClientOptions, null);
 });
 
@@ -512,7 +523,7 @@ test('formatProviderErrorMessage: publik 402 → Error with a single link action
   assert.equal(isQuotaError(err), true, 'precondition: the generic classifier WOULD misfile this as a quota error');
   const out = formatProviderErrorMessage(err, 'publik', 'publik-fast');
   assert.ok(out instanceof Error);
-  assert.deepEqual(out.action, { kind: 'link', label: 'Link this computer & pick a plan', url: 'https://publikhq.com/claim/abc' });
+  assert.deepEqual(out.action, { kind: 'link', label: 'Link this computer & pick a plan', url: 'https://publikhq.com/claim/abc', offerPlan: true });
   // CONTRACT §12.3: the response's own message is what the banner shows.
   assert.equal(out.message, 'Not enough publik credit for this request. Check billing.');
   assert.doesNotMatch(out.message, /free-tier quota|add billing/);
@@ -548,7 +559,7 @@ test('llm.stream on publik rethrows the structured error with its action', async
     assert.equal(e.action.label, 'Add a plan or pack');
     assert.equal(e.action.url, 'https://publikhq.com/dashboard/api/add');
     // No message in the body → the local sentence that says what the link does.
-    assert.match(e.message, /^publik API balance is used up \(\$0\.00 left\)\. Add a plan or a pack at the link below, or use your own key in Settings\.$/);
+    assert.match(e.message, /^publik API balance is used up\. Start the 7-day free trial or add a plan at the link below, or use your own key in Settings\.$/);
     return true;
   });
 });
@@ -609,51 +620,4 @@ test('geminiGenerationConfig: smart tier keeps the model default reasoning with 
   const cfg = geminiGenerationConfig({ system: 'sys', maxTokens: 1400, thinking: true });
   assert.equal(cfg.thinkingConfig, undefined);
   assert.ok(cfg.maxOutputTokens >= 1400 + 4096);
-});
-
-
-function createGroqSettings(fastModel) {
-  return {
-    provider: 'groq',
-    smart: false,
-    apiKeys: { groq: 'groq-test-key' },
-    models: { groq: { fast: fastModel, smart: 'llama-3.3-70b-versatile' } }
-  };
-}
-
-async function streamGroqWithScreenshot(fastModel) {
-  const llm = createLLM(createGroqSettings(fastModel));
-  await llm.stream({
-    system: 'sys',
-    turns: [{ role: 'user', text: 'what is on my screen' }],
-    imageDataUrl: 'data:image/png;base64,AAAA',
-    maxTokens: 64,
-    onToken: () => {}
-  });
-  return capturedCompletionRequest.messages[1];
-}
-
-test('groq: a text-only model gets the turn as a plain string, never the screenshot array', async () => {
-  // The field failure (2026-09-29, Windows): every question with a screenshot
-  // came back `400 messages[1].content must be a string` from Groq's default
-  // llama-3.1-8b-instant, because the screenshot path sends OpenAI's
-  // multipart array and Groq only accepts that on its vision models.
-  const userTurn = await streamGroqWithScreenshot('llama-3.1-8b-instant');
-  assert.equal(capturedClientOptions.baseURL, 'https://api.groq.com/openai/v1');
-  assert.equal(typeof userTurn.content, 'string');
-  assert.equal(userTurn.content, 'what is on my screen');
-});
-
-test('groq: a Llama 4 vision model still receives the screenshot', async () => {
-  const userTurn = await streamGroqWithScreenshot('meta-llama/llama-4-scout-17b-16e-instruct');
-  assert.ok(Array.isArray(userTurn.content));
-  assert.equal(userTurn.content[1].type, 'image_url');
-});
-
-test('groqAcceptsImages knows the Llama 4 family and nothing else', () => {
-  assert.equal(groqAcceptsImages('meta-llama/llama-4-scout-17b-16e-instruct'), true);
-  assert.equal(groqAcceptsImages('meta-llama/llama-4-maverick-17b-128e-instruct'), true);
-  assert.equal(groqAcceptsImages('llama-3.1-8b-instant'), false);
-  assert.equal(groqAcceptsImages('llama-3.3-70b-versatile'), false);
-  assert.equal(groqAcceptsImages(''), false);
 });

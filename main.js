@@ -1,21 +1,40 @@
-const { app, BrowserWindow, ipcMain, globalShortcut, screen, session, desktopCapturer, shell, dialog, systemPreferences } = require('electron');
+const { app, BrowserWindow, ipcMain, globalShortcut, screen, session, desktopCapturer, shell, dialog, systemPreferences, clipboard, Menu, Tray, nativeImage, nativeTheme } = require('electron');
 const path = require('path');
+const fs = require('fs');
 const os = require('os');
+const crypto = require('crypto');
 const store = require('./src/store');
 const { captureScreenshot } = require('./src/screen');
 const { createSTT } = require('./src/stt');
+const { UtteranceBatcher, DEFAULT_MIN_GAP_MS } = require('./src/publik-stt-batcher');
 const { parseDocumentFile } = require('./src/resume');
-const { createLLM } = require('./src/llm');
+const { createLLM, normalizeProviderName } = require('./src/llm');
+const { giveUpTimer } = require('./src/give-up');
+const { checkOwnKey } = require('./src/own-key-check');
 const { MODES } = require('./src/prompts');
 const { rms16 } = require('./src/wav');
 const { createStreamingSTT } = require('./src/stt-streaming');
 const { AdaptiveVAD, AudioRingBuffer } = require('./src/vad');
 const { buildInterviewContext, detectCategory } = require('./src/interview-context');
 const { startAppLink, stopAppLink, recordEvent, appLinkConsentState, revokeAppLinkCaller } = require('./src/applink');
-const publik = require('./src/publik');
-// The app token release.yml baked into src/publik-build.json (empty in a dev
-// checkout → the publik option is simply absent from the provider picker).
-const publikBuild = publik.loadBuildConfig();
+const publik = require('./src/publik-ui');
+// The one publik module (src/publik.js): the sign-in gate at start-up, this
+// computer's key, GET /wallet and usage telemetry. Only this process holds
+// the key. The gate window is src/publik-gate.js.
+const publikModule = require('./src/publik');
+const { electronGateUI, openSignInView, placeClearOf } = require('./src/publik-gate');
+const cueTray = require('./src/tray');
+const { offerMoveToApplications } = require('./src/move-to-applications');
+// Signed self-updates from publik's update feed (publik-updater.cjs, docs/updates.md).
+const { startUpdates } = require('./publik-updater.cjs');
+// What this build can do: `available` is true when the build carries a publik
+// app token (release.yml bakes it into src/publik-build.json; PUBLIK_APP_TOKEN
+// in the environment also counts) or PUBLIK_API_KEY is set for development.
+const publikBuild = {
+  available: publikModule.hasAppToken() || !!process.env.PUBLIK_API_KEY,
+  baseUrl: publikModule.DEFAULT_BASE_URL,
+  disclosureVersion: 1
+};
 const { createMeetingStore } = require('./src/meetings');
 const { createMeetingMemory } = require('./src/meeting-memory');
 const {
@@ -58,6 +77,9 @@ const shortcutState = { assist: false, say: false, leetcode: false, quit: false 
 const isMac = process.platform === 'darwin';
 const isWindows = process.platform === 'win32';
 const isLinux = process.platform === 'linux';
+// Linux: cue's icon on every cue window (panel, window list, Alt+Tab). src/window-icon.js says why.
+const windowIcon = require('./src/window-icon');
+windowIcon.useLinuxWindowIcon({ app, iconPath: isLinux ? windowIcon.linuxWindowIconPath({ appDir: __dirname }) : null });
 
 // -------- Windows version helpers --------
 // WDA_EXCLUDEFROMCAPTURE (setContentProtection) requires Windows 10 build 19041+.
@@ -93,6 +115,14 @@ const WIN_SUPPORTS_CONTENT_PROTECTION = !isWindows || WIN_BUILD >= 19041;
 // everyone, including the user trying to grant it microphone access.
 const WIN_IS_LOCAL_CONSOLE_SESSION = !isWindows || process.env.SESSIONNAME === 'Console';
 
+// Whether cue's window is kept out of captures (createWindow): on macOS, and on a local Windows console session
+// of build 19041 or later; never with CUE_NO_PROTECT=1 and never on Linux (screen shares show cue there).
+function captureProtectionOn() {
+  return !process.env.CUE_NO_PROTECT && WIN_IS_LOCAL_CONSOLE_SESSION && !isLinux && WIN_SUPPORTS_CONTENT_PROTECTION;
+}
+// Tells the main window's page (preload.js cue.captureProtected) that cue is kept out of captures.
+const CAPTURE_PROTECTED_ARG = '--cue-capture-protected';
+
 let permWin = null;
 // Windows never blocks startup on an unresolved permission (see app.whenReady()
 // below), so launchApp() can already have run once by the time the user grants
@@ -106,7 +136,22 @@ let appLaunched = false;
 // -------- capture / transcript state --------
 const state = { capturing: false, busy: false, transcribing: { you: false, them: false } };
 let sttDisabled = false; // set when the key can't reach any speech model (stops retry spam)
+// Transcription stopped for good while the session goes on: the header must say so, not "Transcription
+// running" (blind test r2 #44, r2b #11: it said "running" for minutes after "Transcription stopped").
+function stopTranscriptionForGood() {
+  sttDisabled = true;
+  if (state.capturing) send('stt:status', { provider: 'cloud', status: 'stopped' });
+}
 const buffers = { you: [], them: [] };
+const publikSttBatchers = { you: new UtteranceBatcher(), them: new UtteranceBatcher() };
+const sttInFlight = { you: Promise.resolve(null), them: Promise.resolve(null) }; // the channel's transcription request, if any
+let sttSession = 0; // one per listening session; a piece only ever joins the session it was heard in
+let stopFlush = null; // the stop flush still running: { session, cancelled }
+const STOP_FLUSH_MS = 40000; // the stop flush starts no request after this
+const lastSttText = { you: '', them: '' }; // the channel's latest text, whisper context for a piece after a cut
+let sttSessionShown = false; // the current session has shown text (an old session's late text then waits no more)
+const NEW_SESSION_FIRST = { message: 'a new session started first' };
+let publikSttNoticeAt = 0; // last "not transcribed" notice for a lost piece (passing publik error)
 const transcript = []; // { channel, text, ts } — capped at MAX_TRANSCRIPT_TURNS
 const MAX_TRANSCRIPT_TURNS = 200; // ~30–40 minutes of conversation at normal pace
 let meetingMemory = null; // persists the transcript per meeting + notes; see src/meeting-memory.js
@@ -121,6 +166,7 @@ let slideDisabled = false; // set when the chat key rejects slide captions (stop
 let slideTxCursor = 0; // transcript.length at last emitted slide
 const FLUSH_MS = 900;
 const STREAM_INACTIVITY_MS = 25000; // abort a stalled LLM stream so state.busy can't wedge forever
+const THINKING_PING_MS = 5000; // at most one "Thinking…" signal to the renderer per 5 s
 const MIN_BYTES = Math.floor(16000 * 2 * 0.12); // ~0.12s
 const RMS_GATE = 180;
 let flushTimer = null;
@@ -250,6 +296,7 @@ async function getWhisperOverview() {
 // the history sidebar can slide out left or right. Must match --main-w/--side-w in
 // styles.css. Saved windowX is the main column's x, not the window's.
 const MAIN_W = 700, SIDE_W = 300;
+const WINDOW_TITLE = isLinux ? 'cue' : 'Microsoft Edge Update';
 
 function saveWindowPosition() {
   if (!win || win.isDestroyed()) return;
@@ -295,7 +342,9 @@ function createWindow() {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false
+      sandbox: false,
+      // The page shows no native tooltips while cue is kept out of captures (renderer/tips.js says why).
+      additionalArguments: captureProtectionOn() ? [CAPTURE_PROTECTED_ARG] : []
     }
   };
 
@@ -307,6 +356,8 @@ function createWindow() {
   }
 
   win = new BrowserWindow(winOptions);
+  // An update message waiting for an answer is shown again in a new or reloaded page.
+  win.webContents.on('did-finish-load', resendUpdateMessages);
 
   // Fix 2: Only call setContentProtection if the OS supports it, and only on
   // a session where it will not blank the window out for the user themself
@@ -315,6 +366,7 @@ function createWindow() {
   // from capture). On older builds, or a non-local-console Windows session,
   // we skip it silently and send a warning to the renderer instead.
   const shouldProtect = !process.env.CUE_NO_PROTECT && WIN_IS_LOCAL_CONSOLE_SESSION;
+  // captureProtectionOn() below says the same for the tray: keep the two rules together.
   if (shouldProtect) {
     if (isLinux) {
       // setContentProtection has no effect on Linux (no windowing-system-level
@@ -343,19 +395,29 @@ function createWindow() {
     moveSaveTimer = setTimeout(saveWindowPosition, 500);
   });
 
-  win.setTitle('Microsoft Edge Update'); // set before load
+  // The disguised title keeps cue unnamed in task lists on macOS and Windows. Linux shows the title in the
+  // taskbar and cannot hide cue from screen shares anyway, so there it is plain "cue" (blind test r2 #33).
+  win.setTitle(WINDOW_TITLE); // set before load
 
+  win.webContents.on('context-menu', (_e, params) => {
+    const items = contextMenuFor(params);
+    if (items.length && win && !win.isDestroyed()) Menu.buildFromTemplate(items).popup({ window: win });
+  });
   win.webContents.on('did-finish-load', () => {
     win.showInactive();
-    win.setTitle('Microsoft Edge Update');
+    win.setTitle(WINDOW_TITLE);
     if (restoredTurns.length) {
       // A meeting was in progress when cue last exited: put its transcript back
       // in the sidebar so Recap / Follow-up pick up where the conversation was.
       const turns = restoredTurns;
       restoredTurns = [];
       send('transcript:restore', { turns });
+      // The answers of that meeting come back too, in the panel (blind test r2 #10). The status line
+      // says exactly what came back.
+      const answers = meetingMemory ? meetingMemory.resumedAnswers() : [];
+      if (answers.length) send('answers:restore', { answers });
       const ageMin = Math.max(1, Math.round((Date.now() - turns[turns.length - 1].ts) / 60000));
-      send('status', { message: `Resumed your meeting from ${ageMin} min ago (${turns.length} turns restored).` });
+      send('status', { message: resumedMessage(ageMin, turns.length, answers.length) });
     }
     // Warn about missing content protection on old Windows builds
     if (isWindows && shouldProtect && !WIN_SUPPORTS_CONTENT_PROTECTION) {
@@ -378,39 +440,272 @@ function createWindow() {
 }
 
 // -------- STT flushing (batch mode fallback) --------
-async function flushChannel(channel) {
-  if (state.transcribing[channel]) return;
-  const chunks = buffers[channel];
-  if (!chunks.length) return;
-  const pcm = Buffer.concat(chunks);
-  buffers[channel] = [];
-  if (pcm.length < MIN_BYTES) return;
-  if (rms16(pcm) < RMS_GATE) return; // silence gate
-
-  state.transcribing[channel] = true;
-  try {
-    const settings = store.getSettings();
-    const stt = createSTT(settings);
-    if (!stt.available) {
-      if (!sttDisabled) { sttDisabled = true; send('status', { message: 'No transcription key set. Add an OpenAI (Whisper) or Groq key in Settings to enable listening. Screen/LeetCode features work without it.' }); }
-      return;
-    }
-    const res = await stt.transcribe(pcm);
-    if (res.error) {
-      handleSttError(res.error, settings);
-      return;
-    }
-    if (res.text && res.text.trim() && res.text.trim().length > 1 && !/^[?!.,;:\-…]+$/.test(res.text.trim())) {
-      const turn = { channel, text: res.text.trim(), ts: Date.now() };
-      pushTranscript(turn);
-      send('transcript', turn);
-    }
-  } catch (e) {
-    console.log('[stt] error', e && e.message);
-    recordEvent({ level: 'error', event: 'stt_failed', msg: e && e.message ? e.message : String(e), frame: 'flushChannel', context: { channel } });
-  } finally {
-    state.transcribing[channel] = false;
+// Said once when listening has no transcription path at all. With publik
+// selected and connected, src/stt.js transcribes through publik API, so this
+// only shows when publik is not set up (or its key was revoked) or another
+// provider without an audio key is selected.
+function noTranscriptionMessage(settings) {
+  const tail = 'Screen and coding features work without it.';
+  if (settings.provider === publik.PUBLIK_PROVIDER) {
+    return `Listening needs publik API to be connected. Set it up or press Reconnect in Settings, or choose Local transcription. ${tail}`;
   }
+  // publik first: it transcribes with no key of the person's own.
+  if (publikBuild.available) {
+    return `Transcription is off. Switch to publik in Settings to transcribe with no API key. You can also pick Local in Settings › Audio, or add an OpenAI or Groq key. ${tail}`;
+  }
+  return `Transcription is off. Pick Local in Settings › Audio to transcribe on this computer with no key, or add an OpenAI or Groq key. ${tail}`;
+}
+
+async function flushChannel(channel) {
+  const busy = state.transcribing[channel];
+  const settings = store.getSettings();
+  const stt = createSTT(settings);
+  const viaPublik = stt.providers[0] === publik.PUBLIK_PROVIDER;
+  // Another provider: the audio waits in the buffer while a request is in
+  // flight and goes out with the next window.
+  if (busy && !viaPublik) return;
+  const chunks = buffers[channel];
+  buffers[channel] = [];
+  const windowPcm = chunks.length ? Buffer.concat(chunks) : null;
+  // silence gate: a window that is too short or too quiet is not speech
+  const voiced = windowPcm && windowPcm.length >= MIN_BYTES && rms16(windowPcm) >= RMS_GATE ? windowPcm : null;
+  let pcm = voiced;
+  if (viaPublik) {
+    // publik API: whole utterances cut at pauses, so two busy channels stay
+    // under the key's 60 requests a minute and a question is never cut inside
+    // a word; a sentence reaches whisper within about 10 s of its end
+    // (src/publik-stt-batcher.js). The batcher gets the raw window, pauses
+    // included: it finds them in 30 ms frames. While this channel's request
+    // is in flight, the window still goes in (each pause is found where it
+    // is), and nothing is sent: a piece after a pause waits for its own
+    // request (0.2.12 smoke: "No." after a 2 s pause was joined to the
+    // sentence before it while a slow request ran, and whisper dropped it).
+    if (busy) { publikSttBatchers[channel].feed(windowPcm); return; }
+    pcm = publikSttBatchers[channel].push(windowPcm);
+  } else {
+    publikSttBatchers[channel].reset();
+  }
+  if (!pcm) return;
+  // After publik refused for good (balance used up, a refused request), do
+  // not send every utterance again; listening resumes on the next start or
+  // a Settings save, which clear sttDisabled.
+  if (sttDisabled && stt.providers[0] === publik.PUBLIK_PROVIDER) return;
+
+  const session = sttSession;
+  // A piece that starts at a cut goes with the text before it, so whisper
+  // reads its first words in context (src/stt.js promptWithContext).
+  const context = publikSttBatchers[channel].continuesCut(pcm) ? lastSttText[channel] : '';
+  const failed = await transcribePiece(channel, pcm, settings, stt, { context, session });
+  if (!failed || failed.stale) return;
+  // Stopped while it was in flight: the stop flush gives it its one more try.
+  if (session !== sttSession || !state.capturing) return;
+  failed.handled = true;
+  // A passing publik failure: the batcher sends the piece once more, first
+  // in line, after the delay; a second failure is final, and said.
+  if (!publikSttBatchers[channel].retry(pcm, failed.delayMs)) reportLostAudio(pcm, failed.error);
+}
+
+// publik API: busy (429), a server error, or no answer in time (no status)
+// is passing; anything else (balance used up, key revoked) is not.
+function isPassingSttError(err) {
+  return Boolean(err) && (err.status === 429 || !err.status || err.status >= 500);
+}
+
+// The wait before the one more try: the gateway's Retry-After (2.5 s to
+// 20 s), else 5 s after a 429 (the key allows 60 requests a minute, chat
+// included), else the channel's 2.5 s spacing (a 5xx or a timeout).
+function sttRetryDelayMs(err) {
+  if (err && err.retryAfterMs > 0) return Math.min(Math.max(err.retryAfterMs, DEFAULT_MIN_GAP_MS), 20000);
+  return err && err.status === 429 ? 5000 : DEFAULT_MIN_GAP_MS;
+}
+
+// Why a piece was lost, as part of a sentence. Not the error's own message:
+// a 429 says "Wait 2 seconds and try again", which does not apply to audio
+// that is gone (0.2.12 smoke).
+function lostAudioReason(err) {
+  if (!err) return '';
+  if (err === NEW_SESSION_FIRST) return 'a new session started first';
+  if (err.status === 429) return 'publik API was busy';
+  if (err.status >= 500) return 'publik API had a server error';
+  if (!err.status) return 'publik API did not answer in time';
+  return String(err.message || '').trim().replace(/[\s.!]+$/, '');
+}
+
+// "N s of the meeting were not transcribed": a piece lost after its one
+// more try. In a session at most once a minute; at Stop always.
+function lostAudioMessage(bytes, err, atStop) {
+  const secs = Math.max(1, Math.round(bytes / 32000));
+  const reason = lostAudioReason(err);
+  const why = reason ? ` because ${reason}` : '';
+  return atStop
+    ? `The last ${secs} s before Stop were not transcribed${why}.`
+    : `${secs} s of the meeting were not transcribed${why}. Listening goes on.`;
+}
+
+function reportLostAudio(pcm, err) {
+  recordEvent({ level: 'error', event: 'stt_lost', code: err && (err.code || (err.status ? 'http_' + err.status : null)), msg: err && err.message, frame: 'reportLostAudio', context: { bytes: pcm ? pcm.length : 0 } });
+  const now = Date.now();
+  if (now - publikSttNoticeAt <= 60000) return;
+  publikSttNoticeAt = now;
+  send('status', { message: lostAudioMessage(pcm ? pcm.length : 0, err, false) });
+}
+
+// Transcribes one piece for a channel and publishes its text. A passing
+// publik failure is not reported here: it comes back as
+// { error, delayMs, pcm, session, context } for the caller to try once more.
+// Text for a session that already ended while a newer one runs is never
+// published: it comes back as { stale } (nothing from an old session joins
+// a new one).
+function transcribePiece(channel, pcm, settings, stt, { context = '', session = sttSession } = {}) {
+  const run = (async () => {
+    state.transcribing[channel] = true;
+    try {
+      if (!stt.available) {
+        if (!sttDisabled) { stopTranscriptionForGood(); send('status', { message: noTranscriptionMessage(settings) }); }
+        return null;
+      }
+      const res = await stt.transcribe(pcm, { context });
+      if (session !== sttSession) {
+        // Stop, then Start before this text came back: the text is the old
+        // session's last words. Shown (and in the notes) while the new
+        // session has shown nothing, so the order holds; else said as lost.
+        const text = !res.error && res.text ? res.text.trim() : '';
+        if (text.length > 1 && !sttSessionShown && !/^[?!.,;:\-…]+$/.test(text)) {
+          const turn = { channel, text, ts: Date.now() };
+          pushTranscript(turn);
+          send('transcript', turn);
+          return null;
+        }
+        return { stale: true, pcm, session, error: res.error || (text ? NEW_SESSION_FIRST : null) };
+      }
+      if (res.error) {
+        if (res.error.provider === publik.PUBLIK_PROVIDER && isPassingSttError(res.error)) {
+          return { error: res.error, delayMs: sttRetryDelayMs(res.error), pcm, session, context };
+        }
+        handleSttError(res.error, settings);
+        return null;
+      }
+      if (res.text && res.text.trim() && res.text.trim().length > 1 && !/^[?!.,;:\-…]+$/.test(res.text.trim())) {
+        const turn = { channel, text: res.text.trim(), ts: Date.now() };
+        pushTranscript(turn);
+        send('transcript', turn);
+        lastSttText[channel] = turn.text;
+        sttSessionShown = true;
+      }
+      return null;
+    } catch (e) {
+      console.log('[stt] error', e && e.message);
+      recordEvent({ level: 'error', event: 'stt_failed', msg: e && e.message ? e.message : String(e), frame: 'transcribePiece', context: { channel } });
+      return null;
+    } finally {
+      state.transcribing[channel] = false;
+    }
+  })();
+  sttInFlight[channel] = run.catch(() => null);
+  return run;
+}
+
+// The meeting notes after a Stop. They wait for the last words, so they hold
+// them. "Meeting notes saved (N turns)." is said once, for the last Stop,
+// with the turns those notes were written from (0.2.12 smoke: Stop, Start
+// and Stop again within 5 s said "(13 turns)" twice, for notes that did not
+// hold the last turn).
+let notesStatusFor = 0;
+function notesAfterStop(memory, lastWords) {
+  const stop = ++notesStatusFor;
+  return lastWords.then(() => memory.refreshNotes()).then((notes) => {
+    if (notes && stop === notesStatusFor) send('status', { message: `Meeting notes saved (${notes.turns} turns).` });
+  }).catch(() => {});
+}
+
+// A new listening session: nothing held, waiting for a retry or still in
+// the stop flush of the last session joins it (a piece that failed after
+// Stop came back as the first request of the next session, verify of eee01af).
+function startSttSession() {
+  sttSession++;
+  if (stopFlush) stopFlush.cancelled = true;
+  buffers.you = []; buffers.them = [];
+  publikSttBatchers.you.reset(); publikSttBatchers.them.reset();
+  lastSttText.you = ''; lastSttText.them = '';
+  sttSessionShown = false;
+}
+
+// The session stopped: what the publik batchers still hold (the sentence
+// being spoken at that moment, and audio that arrived since the last flush)
+// is taken now, before the buffers are cleared.
+function takeHeldAudio() {
+  const settings = store.getSettings();
+  const stt = createSTT(settings);
+  if (stt.providers[0] !== publik.PUBLIK_PROVIDER || sttDisabled) return null;
+  const pieces = {};
+  for (const channel of ['you', 'them']) {
+    const batcher = publikSttBatchers[channel];
+    const rest = buffers[channel].length ? Buffer.concat(buffers[channel]) : null;
+    buffers[channel] = [];
+    // A retry already waiting keeps what is left of its delay (Retry-After),
+    // at least the channel's 2.5 s spacing (verify of ba8a0fe: Retry-After
+    // 15 s, sent 3 s after the 429 at Stop).
+    const now = Date.now();
+    pieces[channel] = batcher.flush(rest).map((pcm) => ({
+      pcm,
+      tried: batcher.wasRetried(pcm) ? 1 : 0,
+      delayMs: Math.max(DEFAULT_MIN_GAP_MS, batcher.retryDueAt(pcm) - now),
+      continues: batcher.continuesCut(pcm)
+    }));
+  }
+  return { session: sttSession, pieces };
+}
+
+// The stop flush. Per channel, in order: the request in flight at Stop
+// (when it fails, it gets its one more try here, not in the next session),
+// then the held pieces. A passing failure is tried once more after
+// sttRetryDelayMs (Retry-After honored up to 20 s), and the next request on
+// the channel waits as long. Each try gets a fresh transcriber, so its 30 s
+// local back-off never blocks the last words. Bounded by STOP_FLUSH_MS, and
+// ended by a new Start. Words lost in the end are named in a notice; the
+// meeting notes are written after this.
+async function sendHeldAudio(held) {
+  if (!held) return;
+  const flush = { session: held.session, cancelled: false };
+  stopFlush = flush;
+  const until = Date.now() + STOP_FLUSH_MS;
+  let lostBytes = 0;
+  let lastErr = null;
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  await Promise.all(['you', 'them'].map(async (channel) => {
+    const queue = [];
+    let notBefore = 0;
+    const inFlight = await sttInFlight[channel];
+    if (inFlight && inFlight.session === held.session && inFlight.pcm && !inFlight.handled) {
+      if (inFlight.stale) { if (inFlight.error) { lostBytes += inFlight.pcm.length; lastErr = inFlight.error; } } // no error: no words in it
+      else if (inFlight.error) {
+        queue.push({ pcm: inFlight.pcm, tried: publikSttBatchers[channel].wasRetried(inFlight.pcm) ? 2 : 1, error: inFlight.error, delayMs: inFlight.delayMs, context: inFlight.context });
+        notBefore = Date.now() + inFlight.delayMs;
+      }
+    }
+    queue.push(...held.pieces[channel]);
+    for (const item of queue) {
+      let done = false;
+      while (!done && item.tried < 2 && !flush.cancelled) {
+        const wait = Math.max(notBefore, item.tried ? Date.now() + item.delayMs : 0) - Date.now();
+        if (wait > 0) {
+          if (Date.now() + wait > until) break;
+          await sleep(wait);
+        }
+        if (flush.cancelled || Date.now() > until) break;
+        const settings = store.getSettings();
+        const context = item.context != null ? item.context : (item.continues ? lastSttText[channel] : '');
+        const res = await transcribePiece(channel, item.pcm, settings, createSTT(settings), { context, session: held.session });
+        item.tried++;
+        if (!res) done = true; // transcribed, or a lasting error already said
+        else if (res.stale) { if (res.error) item.error = res.error; else done = true; break; }
+        else { item.error = res.error; item.delayMs = res.delayMs; notBefore = Date.now() + res.delayMs; }
+      }
+      if (!done) { lostBytes += item.pcm.length; lastErr = item.error || lastErr || (flush.cancelled ? NEW_SESSION_FIRST : null); }
+    }
+  }));
+  if (stopFlush === flush) stopFlush = null;
+  if (lostBytes) send('status', { message: lostAudioMessage(lostBytes, lastErr, true) });
 }
 
 function handleSttError(err, settings) {
@@ -426,9 +721,24 @@ function handleSttError(err, settings) {
     context: { provider: err.provider, status: err.status || null, alreadyDisabled: sttDisabled },
   });
   if (sttDisabled) return;
+  if (err.provider === publik.PUBLIK_PROVIDER) {
+    // publik API: busy (429), unreachable (5xx, network) or a timeout is
+    // passing (after its one more try): say what was lost, at most once a
+    // minute, and keep listening. Anything
+    // else (balance used up, key revoked, a refused request) stops
+    // transcription with the gateway's own sentence and its one button --
+    // "update your key" is wrong for a key cue minted.
+    const passing = isPassingSttError(err);
+    if (passing) { reportLostAudio(null, err); return; }
+    stopTranscriptionForGood();
+    const stopped = { message: `Transcription stopped: ${err.message}${localSttHint()}`, action: err.action || null };
+    send('status', stopped);
+    if (err.action) publikHandleErrorAction(err.action, { restoreStatus: stopped });
+    return;
+  }
   const isQuota = err.status === 429 || err.code === 'RESOURCE_EXHAUSTED' || (err.message && err.message.includes('Quota exceeded'));
   const noAccess = err.status === 403 || err.status === 401 || err.code === 'model_not_found' || isQuota;
-  sttDisabled = true; // stop hammering the API every few seconds
+  stopTranscriptionForGood(); // stop hammering the API every few seconds
   if (noAccess) {
     send('status', { message: `Transcription off: your ${err.provider} key was rejected or hit a quota limit. Update your key in Settings to resume.` });
   } else {
@@ -474,7 +784,7 @@ function initStreamingSTT() {
           send('status', { message: `Streaming transcription (${err.provider}) error: ${err.message}. Falling back to batch mode.` });
           startFlushLoop();
         } else if (!sttDisabled) {
-          sttDisabled = true;
+          stopTranscriptionForGood();
           send('status', { message: `Transcription stopped (${err.provider}): ${err.message}. The selected provider has no batch fallback.` });
         }
         streamingMode = false;
@@ -534,10 +844,9 @@ async function captionSlide(imageDataUrl, transcriptSlice) {
   const settings = store.getSettings();
   const llm = createLLM(settings);
   if (!llm.ready) throw new Error(llm.configurationError || 'Complete the provider settings.');
-  let watchdog = null;
-  const stalled = new Promise((_res, reject) => {
-    watchdog = setTimeout(() => reject(new Error('slide caption timed out')), STREAM_INACTIVITY_MS);
-  });
+  // A fixed 25 s total limit (never re-armed). When it gives up, the request
+  // is cancelled too, so a long think is not billed for a caption nobody sees.
+  const guard = giveUpTimer(STREAM_INACTIVITY_MS, 'slide caption timed out');
   try {
     return await Promise.race([
       llm.stream({
@@ -545,12 +854,17 @@ async function captionSlide(imageDataUrl, transcriptSlice) {
         turns: [{ role: 'user', text: buildSlideUser(transcriptSlice) }],
         imageDataUrl,
         maxTokens: 300,
-        onToken: () => {}
+        // A caption cut at the cap is trimmed and ends with "…", never with
+        // the chat answer's "(Cut off: …)" note.
+        lengthCut: 'ellipsis',
+        signal: guard.signal,
+        onToken: () => {},
+        onRetry: (r) => recordEvent({ level: 'info', event: 'llm_filter_retry', msg: `${r.from} -> ${r.to}`, frame: 'captionSlide', context: { mode: 'caption', from: r.from, to: r.to, finishReason: r.finishReason } })
       }),
-      stalled
+      guard.expired
     ]);
   } finally {
-    clearTimeout(watchdog);
+    guard.clear();
   }
 }
 
@@ -680,6 +994,7 @@ async function setCapturing(active) {
 
   if (active) {
     sttDisabled = false; // reset on re-enable
+    startSttSession();
     const settings = store.getSettings();
     if ((settings.sttProvider || 'auto') === 'local') {
       try {
@@ -732,15 +1047,17 @@ async function setCapturing(active) {
   state.capturing = false;
   stopFlushLoop();
   stopStreamingSTT();
+  // The last words before the stop go out as final pieces, not dropped.
+  const lastWords = sendHeldAudio(takeHeldAudio()).catch(() => {});
   if (meetingMemory) {
     // Write/refresh the notes for this meeting in the background so the
     // summary survives even if cue is closed before the meeting formally ends.
-    meetingMemory.refreshNotes().then((notes) => {
-      if (notes) send('status', { message: `Meeting notes saved (${transcript.length} turns).` });
-    }).catch(() => {});
+    // They wait for the last words, so the notes hold them too.
+    notesAfterStop(meetingMemory, lastWords);
   }
   stopSlideLoop();
   buffers.you = []; buffers.them = [];
+  publikSttBatchers.you.reset(); publikSttBatchers.them.reset();
   vad.you.reset(); vad.them.reset();
   ringBuffers.you.clear(); ringBuffers.them.clear();
   const stoppingLocalTranscriber = localWhisperTranscriber;
@@ -757,6 +1074,59 @@ async function setCapturing(active) {
     }
   }
   return false;
+}
+
+// The free way to keep listening when publik transcription stops, named only when this computer has the
+// local runtime (blind test r2 #20: the message named only a plan, the trial or an own key).
+function localSttHint() {
+  let available = false;
+  try { available = !!getWhisperRuntime().available; } catch { available = false; }
+  return available ? ' Or pick Local in Settings › Audio: it runs on this computer and does not use your balance.' : '';
+}
+
+// A switch between Local and the cloud route while a session runs takes effect at once, with no End and Start
+// session (blind test r2 #20). Only main's side changes: the microphone and meeting audio keep running.
+function sttRouteOf(settings) { return ((settings && settings.sttProvider) || 'auto') === 'local' ? 'local' : 'cloud'; }
+async function switchSttRoute() {
+  if (!state.capturing) return;
+  const settings = store.getSettings();
+  const want = sttRouteOf(settings);
+  if (want === (localWhisperTranscriber ? 'local' : 'cloud')) return;
+  if (want === 'local') {
+    try {
+      await startLocalWhisper(settings); // from here routeAudio() feeds the local transcriber
+    } catch (error) {
+      // The session goes on with the route it had: no "error" state, and the session button stays.
+      send('status', { message: `Local transcription could not start: ${error.message} cue keeps transcribing the way it did before.` });
+      return;
+    }
+    stopFlushLoop();
+    stopStreamingSTT();
+    buffers.you = []; buffers.them = [];
+    publikSttBatchers.you.reset(); publikSttBatchers.them.reset();
+    sttDisabled = false;
+    send('capture:state', { active: true, streaming: false, mode: 'local' });
+    return;
+  }
+  const local = localWhisperTranscriber;
+  localWhisperTranscriber = null;
+  if (local) {
+    try { await local.stop(); } catch (error) { console.log('[local-whisper] stop error', error && error.message); }
+    activeWhisperModelId = null;
+  }
+  sttDisabled = false;
+  startSttSession();
+  const streaming = initStreamingSTT();
+  if (!streaming) startFlushLoop();
+  send('capture:state', { active: true, streaming: streamingMode, mode: streaming ? 'streaming' : 'batch' });
+}
+
+// "Resumed your meeting from 5 min ago: 12 transcript lines and 3 answers are back." Only what came back.
+function resumedMessage(ageMin, turnCount, answerCount) {
+  const lines = `${turnCount} transcript line${turnCount === 1 ? '' : 's'}`;
+  const answers = answerCount ? ` and ${answerCount} answer${answerCount === 1 ? '' : 's'}` : '';
+  const verb = turnCount === 1 && !answerCount ? 'is' : 'are';
+  return `Resumed your meeting from ${ageMin} min ago: ${lines}${answers} ${verb} back.`;
 }
 
 // -------- feature runner --------
@@ -779,15 +1149,18 @@ async function runFeature(mode, userText) {
       const message = llm.configurationError || ('Complete the ' + settings.provider + ' provider settings. Model: ' + (llm.model || 'unset') + '.');
       if (settings.provider === publik.PUBLIK_PROVIDER) {
         // No key yet: either the disclosure was never accepted (open it — the
-        // mint happens only on "Continue"), or the install was revoked or the
-        // last mint failed (offer Reconnect). The app never silently spends.
-        const action = !settings.publik.disclosureAccepted
-          ? { kind: 'disclosure' }
-          : { kind: 'reconnect', label: 'Reconnect' };
-        send('llm:error', { message, action });
+        // mint happens only on "Sign in with publik"), or the install was
+        // revoked or the last mint failed (offer Reconnect, and say why in
+        // plain words). The message and its one button always agree. The app
+        // never silently spends.
+        send('llm:error', publik.notReadyMessage(publikState()));
         return;
       }
-      send('llm:error', { message });
+      // An own provider with no key, in a build that has publik: publik
+      // first, the provider's proper name, one button that switches.
+      send('llm:error', publikBuild.available
+        ? { message: publik.ownProviderNotReadyMessage({ providerName: llm.providerName, missingKey: llm.missingKey, configurationError: message }), action: { kind: 'switch' } }
+        : { message });
       return;
     }
     // Never a silent starter (CONTRACT §12.4): the first-run card — balance,
@@ -823,9 +1196,13 @@ async function runFeature(mode, userText) {
     // every feature actually ran with.
     console.log(`[llm] mode=${mode} transcriptTurns=${transcript.length} capturing=${state.capturing}`);
     if (def.transcriptRequired && transcript.length === 0) {
+      // Name the real button and the real cause (blind test r2b #31: the text named a "listen" button that
+      // does not exist, while the session ran and transcription had stopped for an empty balance).
       send('llm:error', { message: state.capturing
-        ? 'Nothing has been transcribed yet — say something (or let the other side talk) and try again.'
-        : 'Nothing captured yet — press the listen button first so cue can hear the conversation.' });
+        ? (sttDisabled
+          ? 'Nothing was transcribed: transcription stopped. The note at the top of cue says why.'
+          : 'Nothing has been transcribed yet — say something (or let the other side talk) and try again.')
+        : 'Nothing captured yet. Click Start session in the top bar so cue can hear the conversation, then try again.' });
       return;
     }
 
@@ -840,39 +1217,69 @@ async function runFeature(mode, userText) {
 
     // Watchdog: a provider that stalls mid-stream would otherwise hang the await forever,
     // leaving state.busy = true and wedging every later question until an app restart.
-    let watchdog = null;
-    let rearm = () => {};
-    const stalled = new Promise((_res, reject) => {
-      rearm = () => {
-        clearTimeout(watchdog);
-        watchdog = setTimeout(() => reject(new Error('the model stopped responding (timed out). Please try again.')), STREAM_INACTIVITY_MS);
-      };
+    // When it gives up, the HTTP request is cancelled too (guard.signal), so the
+    // provider stops generating and billing an answer cue no longer shows.
+    const guard = giveUpTimer(STREAM_INACTIVITY_MS, 'the model stopped responding (timed out). Please try again.');
+    const rearm = guard.rearm;
+    // A reasoning model streams its thinking before any text: that is
+    // activity too, so a long think is not called a stalled stream. While it
+    // only thinks, the renderer shows "Thinking…" (never the reasoning text).
+    // The signal repeats at most every 5 s, which keeps the renderer's busy
+    // failsafe from firing during a long think.
+    let answerStarted = false;
+    let answerText = '';
+    let thinkingSentAt = 0;
+    const noteActivity = (kind) => {
+      if (streamSettled) return;
       rearm();
-    });
+      if (kind === 'thinking' && !answerStarted && Date.now() - thinkingSentAt >= THINKING_PING_MS) {
+        thinkingSentAt = Date.now();
+        send('llm:thinking', {});
+      }
+    };
     try {
       await Promise.race([
         llm.stream({
           system,
           turns: [{ role: 'user', text: built }],
           imageDataUrl,
-          onToken: (t) => { if (streamSettled) return; rearm(); send('llm:token', { text: t }); },
-          onResponse: settings.provider === publik.PUBLIK_PROVIDER ? (res) => publikNoteHeaders(res && res.headers) : undefined
+          onToken: (t) => { if (streamSettled) return; answerStarted = true; answerText += t; rearm(); send('llm:token', { text: t }); },
+          onActivity: noteActivity,
+          signal: guard.signal,
+          onResponse: settings.provider === publik.PUBLIK_PROVIDER ? (res) => publikNoteHeaders(res && res.headers) : undefined,
+          // A publik-balanced answer that the safety filter stopped before any
+          // text showed is asked once more on another publik tier (src/llm.js).
+          onRetry: (r) => recordEvent({ level: 'info', event: 'llm_filter_retry', msg: `${r.from} -> ${r.to}`, frame: 'runFeature', context: { mode, from: r.from, to: r.to, finishReason: r.finishReason } })
         }),
-        stalled
+        guard.expired
       ]);
     } finally {
       streamSettled = true;
-      clearTimeout(watchdog);
+      guard.clear();
     }
     send('llm:done', {});
+    // Kept with the open meeting, so a reopen shows it again (blind test r2 #10).
+    if (meetingMemory) meetingMemory.onAnswer({ ts: Date.now(), mode, userBubble, category, small: !!def.small, text: answerText });
+    // The own key answered: it is not bad (any more).
+    clearOwnKeyFailed(settings.provider);
     // Streams settle after their headers, so the charge is reconciled from
     // GET /wallet shortly after the answer — one request per answer, debounced.
     if (settings.provider === publik.PUBLIK_PROVIDER) publikScheduleWalletRefresh();
   } catch (e) {
-    recordEvent({ level: 'error', event: 'llm_failed', msg: e && e.message ? e.message : String(e), frame: 'runFeature', context: { mode, provider: store.getSettings().provider } });
+    recordEvent({ level: 'error', event: e && e.emptyAnswer ? 'llm_empty_answer' : 'llm_failed', msg: e && e.message ? e.message : String(e), frame: 'runFeature', context: { mode, provider: store.getSettings().provider, finishReason: (e && e.finishReason) || null, stopKind: (e && e.stopKind) || null, retryFailed: (e && e.retryFailed) || null } });
+    // A bad own key: plain words, "Switch to publik" first, "Fix my key"
+    // second; never the provider's raw 401.
+    if (e && e.ownKeyFailed) {
+      markOwnKeyFailed(e.ownKeyFailed.provider);
+      send('llm:error', publik.ownKeyFailedMessage({ providerName: e.ownKeyFailed.providerName, publikAvailable: publikBuild.available }));
+      return;
+    }
     const action = e && e.action ? e.action : null;
-    send('llm:error', { message: e && e.message ? e.message : String(e), action });
-    if (action) publikHandleErrorAction(action);
+    const message = e && e.message ? e.message : String(e);
+    send('llm:error', { message, action });
+    // The plan page's own line replaces this hint while the page is open; when it closes, the hint and
+    // its link come back (owner D3; the 0.2.23 draft check on Windows found the link gone after a close).
+    if (action) publikHandleErrorAction(action, { restoreStatus: { message, action } });
   } finally {
     streamSettled = true;
     state.busy = false;
@@ -884,24 +1291,121 @@ async function runFeature(mode, userText) {
 // renderer, and the renderer's whole-object Save can never clobber it.
 ipcMain.handle('settings:get', () => store.redactForRenderer(store.getSettings()));
 ipcMain.handle('settings:set', (_e, patch) => {
+  // A Settings save lets transcription try again; the header says it runs again.
+  if (sttDisabled && state.capturing) send('stt:status', { provider: 'cloud', status: 'resumed' });
   sttDisabled = false;
+  const before = store.getSettings();
+  const beforeProvider = before.provider;
+  const beforeKey = (before.apiKeys || {})[beforeProvider];
   const next = store.setSettings(store.stripRendererPatch(patch));
+  // After "Fix my key" (or another provider): a refused key that is no
+  // longer selected stops counting, and a new own key gets the same free
+  // check as at startup.
+  const nextKey = (next.apiKeys || {})[next.provider];
+  if (next.provider !== beforeProvider || nextKey !== beforeKey) {
+    if (ownKeyFailure && !ownKeyFailedFor(next)) { ownKeyFailure = null; publikPush(); }
+    checkSelectedOwnKey();
+  }
   // Restart slide polling with the new interval when capturing (keeps slides).
   if (state.capturing) startSlideLoop();
+  // Local <-> cloud transcription: at once, in line with Start/End session.
+  if (state.capturing && sttRouteOf(before) !== sttRouteOf(next)) {
+    captureTransition = captureTransition.catch(() => state.capturing)
+      .then(() => switchSttRoute()).catch(() => {}).then(() => state.capturing);
+  }
   return store.redactForRenderer(next);
 });
 
 // -------- publik API --------
-// Contract: ~/publik-api-research/CONTRACT.md. The key is minted only after
-// the disclosure is accepted (publik:accept-disclosure); the balance line is
-// fed by the x-publik-* headers on every answer and reconciled from GET /wallet.
+// The sign-in gate (src/publik.js ensureSignedIn) runs before any window and
+// mints this computer's key; publikApplyGate copies it into apiKeys.publik
+// when the person chose publik. The balance line is fed by the x-publik-*
+// headers on every answer and reconciled from GET /wallet.
 let publikWalletTimer = null;
 let publikProvisioning = null;
 
-function publikDevice() {
-  let deviceName = '';
-  try { deviceName = os.hostname(); } catch { /* optional */ }
-  return { appVersion: app.getVersion(), platform: process.platform, osVersion: os.release(), arch: process.arch, deviceName };
+// -------- a bad own key (0.2.4/0.2.5 users with a home-made OpenAI key) --------
+// In memory only: the provider and a short hash of the key it refused, never
+// the key. It counts while the same provider and key are selected, so a new
+// key or another provider clears it by itself.
+let ownKeyFailure = null;
+function ownKeyHash(key) { return crypto.createHash('sha256').update(String(key || '')).digest('hex').slice(0, 16); }
+function ownKeyFailedFor(settings) {
+  if (!ownKeyFailure || !settings || settings.provider !== ownKeyFailure.provider) return null;
+  const key = (settings.apiKeys || {})[ownKeyFailure.provider];
+  if (!key || ownKeyHash(key) !== ownKeyFailure.keyHash) return null;
+  return { provider: ownKeyFailure.provider, providerName: normalizeProviderName(ownKeyFailure.provider) };
+}
+function markOwnKeyFailed(provider) {
+  const key = (store.getSettings().apiKeys || {})[provider];
+  if (!key || provider === publik.PUBLIK_PROVIDER) return;
+  ownKeyFailure = { provider, keyHash: ownKeyHash(key) };
+  publikPush();
+}
+function clearOwnKeyFailed(provider) {
+  if (!ownKeyFailure || ownKeyFailure.provider !== provider) return;
+  ownKeyFailure = null;
+  publikPush();
+}
+
+// Startup, no paid call: (1) a publik key that was revoked on the dashboard
+// while cue was closed shows Reconnect at once (GET /wallet marks it), not
+// "Connected" until the first question fails; (2) an own provider key is
+// checked with the provider's free "list models" call.
+function startupChecks() {
+  const s = store.getSettings();
+  if (publikBuild.available && s.apiKeys.publik && !s.publik.revoked) {
+    publikRefreshWallet().catch(() => {});
+  }
+  checkSelectedOwnKey();
+}
+function checkSelectedOwnKey() {
+  const s = store.getSettings();
+  const provider = s.provider;
+  const key = (s.apiKeys || {})[provider];
+  if (!provider || provider === publik.PUBLIK_PROVIDER || !key) return;
+  checkOwnKey({ provider, apiKey: key }).then((verdict) => {
+    recordEvent({ level: 'info', event: 'own_key_checked', msg: verdict, frame: 'checkSelectedOwnKey', context: { provider } });
+    // Only if the same key is still selected when the answer comes back.
+    const now = store.getSettings();
+    if (verdict === 'bad' && now.provider === provider && now.apiKeys[provider] === key) markOwnKeyFailed(provider);
+  }).catch(() => {});
+}
+
+// The gate's answer becomes cue's publik state. The gate shows no pay screen:
+// with no stored choice it stores 'publik'. 'publik': the module's key goes
+// into apiKeys.publik and publik becomes the provider a fresh settings file
+// defaults to (launchApp); a 402 later offers a plan (describeGatewayError).
+// A stored 'own_key' (an earlier gate, or "Disconnect publik" in Settings):
+// no publik key in the settings; the settings card offers "Sign in with
+// publik" (publik:accept-disclosure), which needs no new mint because the
+// module keeps the credential.
+function publikApplyGate(gate) {
+  const c = publikModule.readCredential() || { key: gate.key, base_url: publikBuild.baseUrl, install_id: '', claim_url: null };
+  if (gate.choice === 'publik') { publikConnect({ ...c, key: gate.key }, gate.wallet); return; }
+  const w = gate.wallet ? publik.normalizeWallet(gate.wallet) : null;
+  store.setPublik({
+    apiKey: '', keyId: '', installId: c.install_id || '', baseUrl: c.base_url || publikBuild.baseUrl, claimUrl: c.claim_url || '',
+    claimState: (w && w.claimState) || 'claimed', choice: 'own_key', wallet: w, balanceMicros: w ? w.balanceMicros : null, balanceAt: Date.now(),
+    disclosureAccepted: 0, revoked: false, disconnected: false, lastError: '', lastErrorKind: '', lastErrorRetryAt: 0
+  });
+}
+
+// The module's credential becomes cue's publik key: Settings, llm.js and
+// stt.js read apiKeys.publik like every other provider key.
+function publikConnect(c, wallet) {
+  publikModule.setChoice('publik');
+  const w = wallet ? publik.normalizeWallet(wallet) : null;
+  const s = store.getSettings();
+  store.setPublik({
+    apiKey: c.key, installId: c.install_id || s.publik.installId || '', keyId: String(c.key).split('_')[2] || '',
+    baseUrl: c.base_url || publikBuild.baseUrl, claimUrl: (w && w.claimUrl) || c.claim_url || '',
+    claimState: (w && w.claimState) || s.publik.claimState || 'anonymous', choice: 'publik',
+    wallet: w, balanceMicros: w ? w.balanceMicros : s.publik.balanceMicros, balanceAt: Date.now(),
+    // Signed in at the gate (or chose publik in the app): no first-run card.
+    disclosureAccepted: publikBuild.disclosureVersion, cardShown: true,
+    revoked: false, disconnected: false, lastError: '', lastErrorKind: '', lastErrorRetryAt: 0
+  });
 }
 
 function publikState() {
@@ -928,12 +1432,27 @@ function publikState() {
     wallet,
     disclosureAccepted: p.disclosureAccepted || 0,
     disclosureVersion: publikBuild.disclosureVersion,
+    // The answer to the gate's plan screen: 'publik' | 'own_key' | ''.
+    choice: p.choice || '',
     lastError: p.lastError || '',
+    // The failure in plain words (never "fetch failed"); the raw text stays in lastError.
+    problem: publik.plainProblem(p),
+    // True when the last mint failed (offline, rate limited, server error),
+    // as opposed to a gateway sentence such as a revoke. A failed Reconnect
+    // also sets `revoked`, and the failure is still the thing to say.
+    setupFailed: !!(p.lastError && p.lastErrorKind),
+    // An own provider refused its key (on a question or at startup):
+    // { provider, providerName } or null. Drives "Switch to publik" first.
+    ownKeyFailed: ownKeyFailedFor(s),
     cardShown: !!p.cardShown,
     copy: publik.COPY,
     links: publik.LINKS
   };
   view.line = publik.balanceLine(view);
+  // The status sentence on the settings card (the gateway's last answer wins
+  // over the fixed revoked/disconnected copy), computed here so the renderer
+  // only paints.
+  view.status = publik.statusLine(view);
   // CONTRACT §12: the first-run card (shown while connected && !cardShown),
   // the settings button, and the low-starter banner — all computed here so
   // the renderer only paints.
@@ -944,19 +1463,50 @@ function publikState() {
 }
 function publikPush() { send('publik:state', publikState()); }
 
+// A new key from publik (Reconnect, a silent re-mint): the module's
+// provision() keeps this computer's install_id, and the new key is read back
+// with GET /wallet before it is stored. A key the gateway still refuses (401)
+// drops the credential file and mints once more.
 async function publikProvision() {
   if (publikProvisioning) return publikProvisioning;
-  publikProvisioning = publik.provisionInstall({
-    build: publikBuild,
-    store,
-    device: publikDevice(),
-    log: (e) => recordEvent({ level: e.level, event: e.event, msg: e.msg, frame: 'publikProvision', context: e.context || {} })
-  }).then((r) => {
-    if (r.ok && r.minted) store.setPublik({ disconnected: false });
+  publikProvisioning = (async () => {
+    try {
+      let c = await publikModule.provision();
+      let r = await publikModule.readWallet(c.key);
+      if (r.status === 401) {
+        fs.rmSync(publikModule.credentialPath(), { force: true });
+        c = await publikModule.provision();
+        r = await publikModule.readWallet(c.key);
+      }
+      if (r.status === 401) throw Object.assign(new Error(r.message || 'publik did not accept the new key.'), { status: 401 });
+      publikConnect(c, r.wallet);
+      recordEvent({ level: 'info', event: 'publik_provisioned', msg: String(c.key).split('_')[2] || '', frame: 'publikProvision', context: {} });
+    } catch (e) {
+      // Offline or a status: the plain-words kinds. A sentence from the module
+      // (no token, a gateway refusal) is shown as it is.
+      const offline = e instanceof TypeError || /abort|timeout/i.test(String(e && e.name));
+      const fields = offline || (e && e.status) ? publik.failureFields(e) : { lastErrorKind: 'gateway', lastErrorStatus: 0, lastErrorRetryAt: 0 };
+      store.setPublik({ lastError: e.message, ...fields });
+      recordEvent({ level: 'error', event: 'publik_provision_failed', msg: e.message, frame: 'publikProvision', context: { status: (e && e.status) || null } });
+    }
     publikPush();
     return publikState();
-  }).finally(() => { publikProvisioning = null; });
+  })().finally(() => { publikProvisioning = null; });
   return publikProvisioning;
+}
+
+// One press reconnects: a wallet read that finds the key revoked goes on to
+// mint in the same press. Before consent nothing happens: only "Sign in with
+// publik" (publik:accept-disclosure) connects.
+async function publikReconnect() {
+  const s = store.getSettings();
+  if (!s.publik.disclosureAccepted) return publikState();
+  if (s.apiKeys.publik && !s.publik.revoked) {
+    const after = await publikRefreshWallet();
+    if (!after || !after.revoked) return after;
+  }
+  store.setPublik({ revoked: true });
+  return publikProvision();
 }
 
 // x-publik-* headers from a streamed answer: the balance after admission
@@ -986,14 +1536,21 @@ async function publikRefreshWallet() {
   const s = store.getSettings();
   if (!s.apiKeys.publik) return publikState();
   try {
-    const w = await publik.fetchWallet({ baseUrl: s.publik.baseUrl || publikBuild.baseUrl, apiKey: s.apiKeys.publik });
-    store.setPublik({
-      wallet: w, balanceMicros: w.balanceMicros, balanceAt: Date.now(), claimState: w.claimState,
-      claimUrl: w.claimUrl || (w.claimState === 'claimed' ? '' : s.publik.claimUrl), revoked: false, disconnected: false, lastError: ''
-    });
+    // src/publik.js readWallet: { status, wallet, message }; a 401 is a null wallet.
+    const r = await publikModule.readWallet(s.apiKeys.publik);
+    if (r.status === 401) {
+      publikHandleRevoked({ type: 'key_revoked', reprovision: false, status: 401 });
+    } else if (!r.wallet) {
+      recordEvent({ level: 'warn', event: 'publik_wallet_failed', msg: r.message || `GET /wallet answered ${r.status}`, frame: 'publikRefreshWallet', context: { status: r.status } });
+    } else {
+      const w = publik.normalizeWallet(r.wallet);
+      store.setPublik({
+        wallet: w, balanceMicros: w.balanceMicros, balanceAt: Date.now(), claimState: w.claimState,
+        claimUrl: w.claimUrl || (w.claimState === 'claimed' ? '' : s.publik.claimUrl), revoked: false, disconnected: false, lastError: ''
+      });
+    }
   } catch (e) {
-    if (e.status === 401) publikHandleRevoked(e);
-    else recordEvent({ level: 'warn', event: 'publik_wallet_failed', msg: e.message, frame: 'publikRefreshWallet', context: { status: e.status || null } });
+    recordEvent({ level: 'warn', event: 'publik_wallet_failed', msg: e.message, frame: 'publikRefreshWallet', context: { status: null } });
   }
   publikPush();
   return publikState();
@@ -1014,34 +1571,56 @@ function publikHandleRevoked(e) {
   store.setPublik({ revoked: true, disconnected: revokedType && !silent, lastError: '' });
   if (silent) publikProvision().catch(() => {});
 }
-function publikHandleErrorAction(action) {
-  if (!action || action.kind !== 'reprovision') return;
-  publikHandleRevoked({ type: 'key_revoked', reprovision: true });
+function publikHandleErrorAction(action, { restoreStatus = null } = {}) {
+  if (!action) return;
+  if (action.kind === 'link' && action.offerPlan) { offerPlanNow({ restoreStatus }).catch(() => {}); return; }
+  if (action.kind === 'reprovision') {
+    publikHandleRevoked({ type: 'key_revoked', reprovision: true });
+    return;
+  }
+  // A 401 on a question (or a transcription): the key on disk is dead. Mark
+  // it now, so Settings shows Reconnect and the first Reconnect press mints.
+  if (action.kind === 'reconnect' && action.revoked) {
+    const s = store.getSettings();
+    if (!s.apiKeys.publik || s.publik.revoked) return;
+    publikHandleRevoked({ type: action.revoked === 'key_revoked' ? 'key_revoked' : 'invalid_api_key', reprovision: false });
+    publikPush();
+  }
 }
 
 ipcMain.handle('publik:state', () => publikState());
 ipcMain.handle('publik:accept-disclosure', async () => {
-  // Consent precedes mint: this is the only path that calls POST /installs
-  // for a fresh install. It also selects publik if the user had moved away.
+  // "Sign in with publik" / "Switch to publik" in the app: consent to run on
+  // publik. It also selects publik if the user had moved away. The module's
+  // credential already holds this computer's key (the gate minted it at
+  // start-up), so no new mint is needed unless that key is gone.
   if (!publikBuild.available) return publikState();
   store.setPublik({ disclosureAccepted: publikBuild.disclosureVersion });
   store.setSettings({ provider: publik.PUBLIK_PROVIDER });
+  const c = process.env.PUBLIK_API_KEY
+    ? { key: process.env.PUBLIK_API_KEY, base_url: process.env.PUBLIK_API_BASE_URL || publikBuild.baseUrl, install_id: '', claim_url: null }
+    : publikModule.readCredential();
+  if (c && !store.getSettings().publik.revoked) {
+    let wallet = null;
+    try {
+      const r = await publikModule.readWallet(c.key);
+      if (r.status === 401) return publikProvision();
+      wallet = r.wallet;
+    } catch (e) { /* publik not reachable: the stored key still stands; the balance line fills in later */ }
+    publikConnect(c, wallet);
+    publikPush();
+    return publikState();
+  }
   return publikProvision();
 });
-ipcMain.handle('publik:reconnect', async () => {
-  const s = store.getSettings();
-  if (!s.publik.disclosureAccepted) return publikState();
-  if (s.apiKeys.publik && !s.publik.revoked) return publikRefreshWallet();
-  store.setPublik({ revoked: true });
-  return publikProvision();
-});
+ipcMain.handle('publik:reconnect', () => publikReconnect());
 ipcMain.handle('publik:refresh', () => publikRefreshWallet());
 ipcMain.handle('publik:disconnect', async () => {
-  const s = store.getSettings();
-  if (s.apiKeys.publik) {
-    try { await publik.revokeInstall({ baseUrl: s.publik.baseUrl || publikBuild.baseUrl, apiKey: s.apiKeys.publik }); } catch (e) { /* the key is dropped locally regardless */ }
-  }
-  store.setPublik({ apiKey: '', keyId: '', revoked: false, disconnected: true, balanceMicros: null, wallet: null, lastError: '' });
+  // "Use my own key": cue stops using this computer's publik key. The module
+  // keeps the credential with choice own_key, so the gate does not ask again
+  // at the next start and a later "Sign in with publik" needs no new mint.
+  publikModule.setChoice('own_key');
+  store.setPublik({ apiKey: '', keyId: '', choice: 'own_key', disclosureAccepted: 0, revoked: false, disconnected: false, balanceMicros: null, wallet: null, lastError: '' });
   publikPush();
   return publikState();
 });
@@ -1056,12 +1635,78 @@ ipcMain.handle('publik:card-seen', () => {
 // The only path a gateway-supplied URL can take out of the app: publikhq.com
 // only. A link off that origin is dropped (the stored claim link stands in
 // when it is safe); nothing else is ever handed to the system browser.
-ipcMain.on('publik:open', (_e, url) => {
+ipcMain.on('publik:open', (_e, url) => { openPublikLink(url); });
+// Sign-in and "Get a plan" stay inside cue: publik's embedded page in a window of cue's own. Only a
+// link with no embedded page (the dashboard, a help page) goes to the browser. Resolves when the
+// embedded page closes (at once for the browser).
+function openPublikLink(url) {
+  // "Pricing page" (owner D7): publik's public Pricing page, in the browser. publik's SDK would turn /pricing
+  // into the embedded plan page ("Get a plan for cue"), which is not what the button says (0.2.23 draft check).
+  if (url === publik.LINKS.pricingPage) return shell.openExternal(url).catch(() => {});
   const s = store.getSettings();
   const target = publik.resolveOpenTarget(url, s.publik.claimUrl);
-  if (!target) { recordEvent({ level: 'warn', event: 'publik_open_dropped', msg: '', frame: 'publik:open', context: {} }); return; }
-  shell.openExternal(target).catch(() => {});
-});
+  if (!target) { recordEvent({ level: 'warn', event: 'publik_open_dropped', msg: '', frame: 'publik:open', context: {} }); return Promise.resolve(); }
+  return publikModule.insideUrlFor(s.apiKeys.publik, target).then((inside) => {
+    if (!inside) return shell.openExternal(target).catch(() => {});
+    const { result } = openSignInView(inside, { parent: win && !win.isDestroyed() ? win : null, modal: false });
+    return result.then(() => publikRefreshWallet()).catch(() => {});
+  }).catch(() => { shell.openExternal(target).catch(() => {}); });
+}
+
+// Owner D3 (Dec 12 2026): "auto should fall back to purchase a plan if no balance". When publik answers
+// 402 (no balance) for an answer or a transcription, cue does NOT switch to Local by itself: it opens
+// publik's embedded plan page at once, with a line that names the 7-day free trial and no amount. A
+// person who closes it sees the hint of before (the 402 sentence with its link; for transcription also
+// "Or pick Local in Settings > Audio"). At most one offer per PLAN_OFFER_QUIET_MS, never two at once, and
+// only an embedded page: no browser opens by itself.
+const PLAN_OFFER_TEXT = 'Your publik balance is used up. Start the 7-day free trial or pick a plan to keep using cue.';
+const PLAN_OFFER_QUIET_MS = 10 * 60 * 1000;
+const PUBLIK_PAGE_ORIGIN = process.env.PUBLIK_ORIGIN || 'https://publikhq.com'; // same origin as src/publik.js
+let planOfferOpen = false;
+let planOfferAt = 0;
+function shouldOfferPlan(now, { open, lastAt }) {
+  return !open && (!lastAt || now - lastAt >= PLAN_OFFER_QUIET_MS);
+}
+// Where the plan page goes: clear of cue's status line (#cue-status), read from the page in screen coordinates.
+// null (no line, no room): the page is centred as before.
+async function planViewBounds() {
+  if (!win || win.isDestroyed()) return null;
+  try {
+    const rect = await win.webContents.executeJavaScript(`new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => {
+      const el = document.getElementById('cue-status');
+      if (!el || !el.classList.contains('show')) return done(null);
+      const r = el.getBoundingClientRect();
+      done({ x: r.left, y: r.top, width: r.width, height: r.height });
+    })))`, true);
+    if (!rect || !rect.width) return null;
+    const content = win.getContentBounds();
+    const line = { x: content.x + rect.x, y: content.y + rect.y, width: rect.width, height: rect.height };
+    return placeClearOf({ width: 480, height: 720 }, screen.getDisplayMatching({ x: Math.round(line.x), y: Math.round(line.y), width: Math.round(line.width), height: Math.round(line.height) }).workArea, line);
+  } catch {
+    return null;
+  }
+}
+async function offerPlanNow({ restoreStatus = null } = {}) {
+  if (!shouldOfferPlan(Date.now(), { open: planOfferOpen, lastAt: planOfferAt })) return false;
+  planOfferOpen = true;
+  planOfferAt = Date.now();
+  try {
+    const key = store.getSettings().apiKeys.publik;
+    const inside = key ? await publikModule.insideUrlFor(key, `${PUBLIK_PAGE_ORIGIN}/wallet/add`).catch(() => null) : null;
+    if (!inside) { recordEvent({ level: 'warn', event: 'plan_offer_skipped', msg: 'no embedded plan page', frame: 'offerPlanNow', context: {} }); return false; }
+    recordEvent({ level: 'info', event: 'plan_offer_opened', msg: '', frame: 'offerPlanNow', context: {} });
+    // The line stays while the page is open, and the page opens where it leaves the line in view.
+    send('status', { message: PLAN_OFFER_TEXT, persist: true });
+    const bounds = await planViewBounds();
+    const { result } = openSignInView(inside, { parent: win && !win.isDestroyed() ? win : null, modal: false, bounds });
+    await result.catch(() => {});
+    publikRefreshWallet().catch(() => {});
+    if (restoreStatus) send('status', restoreStatus);
+    return true;
+  } finally {
+    planOfferOpen = false;
+  }
+}
 ipcMain.handle('capture:toggle', () => {
   const targetState = !desiredCaptureState;
   desiredCaptureState = targetState;
@@ -1137,7 +1782,70 @@ ipcMain.handle('slides:clear', () => {
 ipcMain.on('ask', (_e, payload) => runFeature(payload.mode, payload.text));
 ipcMain.on('mic:pcm', (_e, arrayBuffer) => { if (state.capturing) routeAudio('you', arrayBuffer); });
 ipcMain.on('system:pcm', (_e, arrayBuffer) => { if (state.capturing) routeAudio('them', arrayBuffer); });
-ipcMain.on('mouse:ignore', (_e, v) => { if (win) win.setIgnoreMouseEvents(!!v, { forward: true }); });
+// Click-through. The renderer says when the pointer is over a gap (ignore) or over cue's own UI (take clicks).
+// It learns where the pointer is from mousemove events, and while the window ignores the mouse those come only
+// through `forward: true` (blind test r2: every click went to the window behind cue in 7 of 11 sessions).
+//   macOS, Windows: main also watches the pointer while the window ignores the mouse and tells the renderer
+//     where it is, so clicks come back even when the forwarded moves stop (Windows, after a relaunch).
+//   Linux: X11 forwards no mouse moves to a window that ignores the mouse, and Chromium's cursor position
+//     stays at the last place cue saw the pointer, so neither path works. The window never ignores the mouse
+//     there; instead its shape is cue's UI only (window:shape), and the screen behind takes every other click.
+let mouseIgnored = false;
+let cursorWatch = null;
+let lastCursorKey = '';
+ipcMain.on('mouse:ignore', (_e, v) => {
+  if (!win || win.isDestroyed()) return;
+  mouseIgnored = !!v && !isLinux;
+  win.setIgnoreMouseEvents(mouseIgnored, { forward: true });
+  if (mouseIgnored) startCursorWatch(); else stopCursorWatch();
+});
+// Copy for answers, the recap and the email (blind test r2b #25): the Copy button under each answer, and a
+// right-click menu with Copy on selected text and Cut / Copy / Paste in the question box.
+ipcMain.on('clipboard:write', (_e, text) => {
+  if (typeof text === 'string' && text.length <= 200_000) clipboard.writeText(text);
+});
+function contextMenuFor(params) {
+  if (params.isEditable) {
+    return [{ role: 'cut' }, { role: 'copy' }, { role: 'paste' }, { type: 'separator' }, { role: 'selectAll' }];
+  }
+  if (params.selectionText && params.selectionText.trim()) return [{ role: 'copy' }];
+  return [];
+}
+const MAX_SHAPE_RECTS = 16;
+ipcMain.on('window:shape', (_e, rects) => {
+  if (!isLinux || !win || win.isDestroyed() || typeof win.setShape !== 'function') return;
+  const clean = (Array.isArray(rects) ? rects : []).slice(0, MAX_SHAPE_RECTS).map((r) => ({
+    x: Math.max(0, Math.round(Number(r && r.x) || 0)),
+    y: Math.max(0, Math.round(Number(r && r.y) || 0)),
+    width: Math.max(0, Math.round(Number(r && r.width) || 0)),
+    height: Math.max(0, Math.round(Number(r && r.height) || 0)),
+  })).filter((r) => r.width > 0 && r.height > 0);
+  // An empty list makes the whole window rectangular again: keep one pixel instead.
+  win.setShape(clean.length ? clean : [{ x: 0, y: 0, width: 1, height: 1 }]);
+});
+function cursorPointInWindow() {
+  if (!win || win.isDestroyed() || !win.isVisible()) return null;
+  const p = screen.getCursorScreenPoint();
+  const b = win.getBounds();
+  if (p.x < b.x || p.y < b.y || p.x >= b.x + b.width || p.y >= b.y + b.height) return null;
+  return { x: p.x - b.x, y: p.y - b.y };
+}
+function startCursorWatch() {
+  if (cursorWatch) return;
+  lastCursorKey = '';
+  cursorWatch = setInterval(() => {
+    if (!mouseIgnored || !win || win.isDestroyed()) { stopCursorWatch(); return; }
+    const point = cursorPointInWindow();
+    const key = point ? `${point.x},${point.y}` : '';
+    if (!point || key === lastCursorKey) { lastCursorKey = key; return; }
+    lastCursorKey = key;
+    win.webContents.send('cursor:point', point);
+  }, 40);
+}
+function stopCursorWatch() {
+  clearInterval(cursorWatch);
+  cursorWatch = null;
+}
 // Window dragging is done here rather than with CSS drag regions, which misbehave while the
 // renderer toggles click-through. The window follows the cursor until the renderer says stop.
 let windowDrag = null;
@@ -1163,7 +1871,17 @@ function stopWindowDrag() {
   clearInterval(windowDrag);
   windowDrag = null;
 }
-ipcMain.on('open-pane', (_e, url) => { shell.openExternal(url).catch(() => {}); });
+// Only the system settings panes. Windows: Settings opened behind the always-on-top overlay, so cue's guide
+// covered the switch it asked for (blind test r2 #19). cue steps back (not on top) until the person clicks it.
+ipcMain.on('open-pane', (e, url) => {
+  if (typeof url !== 'string' || !/^(ms-settings:|x-apple\.systempreferences:)/.test(url)) return;
+  const from = BrowserWindow.fromWebContents(e.sender);
+  if (isWindows && from && from === win && !win.isDestroyed()) {
+    win.setAlwaysOnTop(false);
+    win.once('focus', () => { if (win && !win.isDestroyed()) win.setAlwaysOnTop(true, 'screen-saver', 1); });
+  }
+  shell.openExternal(url).catch(() => {});
+});
 ipcMain.on('app:quit', () => app.quit());
 ipcMain.on('log', (_e, msg) => console.log('[renderer]', msg));
 // -------- resume / job-description file import --------
@@ -1197,6 +1915,19 @@ ipcMain.handle('applink:revoke', (_e, callerId) => {
   // rather than silently inheriting whatever it was granted or denied before.
   store.clearSlidesConsent(callerId);
   return revokeAppLinkCaller(callerId);
+});
+
+// The setup step's "Check screen access": one capture through the same path as every answer
+// (src/screen.js: /usr/sbin/screencapture on macOS), so a macOS box about screen access (on macOS 15 and
+// later: "bypass the system private window picker") comes during setup, not at the first answer in a call
+// (blind test r2b #9). A desktopCapturer thumbnail is not used: on macOS it can be empty with access on, and
+// it is not the path the answers use. The picture is dropped at once; ok: a picture came back.
+ipcMain.handle('screen:check', async () => {
+  try {
+    return { ok: !!(await captureScreenshot()) };
+  } catch (_) {
+    return { ok: false };
+  }
 });
 
 // -------- permissions IPC --------
@@ -1332,9 +2063,10 @@ function launchApp() {
   if (isMac && app.dock) app.dock.hide();
 
   // Before the app-link snapshot and before the window exists, so a first run
-  // boots with provider 'publik'. Runs once per settings file and never moves
-  // a user who has a working key. No network call happens here.
-  if (store.applyPublikDefault(publikBuild)) {
+  // with the choice 'publik' from the gate boots with provider 'publik'.
+  // Runs once per settings file and never moves a user who has a working key.
+  // No network call happens here.
+  if (store.getSettings().publik.choice === 'publik' && store.applyPublikDefault(publikBuild)) {
     recordEvent({ level: 'info', event: 'publik_default_applied', msg: '', frame: 'launchApp', context: {} });
   }
 
@@ -1343,7 +2075,8 @@ function launchApp() {
   meetingMemory = createMeetingMemory({
     store: createMeetingStore({ file: path.join(app.getPath('userData'), 'meetings.json'), debounceMs: 1500 }),
     llmFactory: () => createLLM(store.getSettings()),
-    log: (msg) => console.log('[meetings]', msg)
+    log: (msg) => console.log('[meetings]', msg),
+    onRetry: (r) => recordEvent({ level: 'info', event: 'llm_filter_retry', msg: `${r.from} -> ${r.to}`, frame: 'meetingNotes', context: { mode: 'notes', from: r.from, to: r.to, finishReason: r.finishReason } })
   });
   restoredTurns = meetingMemory.resumeOpen();
   if (restoredTurns.length) transcript.push(...restoredTurns.slice(-MAX_TRANSCRIPT_TURNS));
@@ -1410,14 +2143,147 @@ function launchApp() {
 
   createWindow();
   registerShortcuts();
+  startupChecks();
+  createTrayOnce();
 }
+
+// -------- menu bar / tray icon (owner D1, Dec 12 2026; src/tray.js) --------
+let trayHandle = null;
+function loadMacShare() {
+  if (!isMac) return null;
+  // Packed app: Resources/cue-share (scripts/after-pack.js). From source: `node scripts/build-mac-share.js`.
+  const files = [path.join(process.resourcesPath || '', 'cue-share', 'cue_share.node'), path.join(__dirname, 'native', 'mac-share', 'build', 'cue_share.node')];
+  for (const file of files) {
+    try { if (fs.existsSync(file)) return require(file); } catch (e) { recordEvent({ level: 'error', event: 'mac_share_load_failed', msg: e.message, frame: 'loadMacShare', context: {} }); }
+  }
+  return null;
+}
+function showFromTray() {
+  if (!win || win.isDestroyed()) { createWindow(); return; }
+  if (win.isMinimized()) win.restore();
+  win.show();
+  win.focus();
+  send('panel:show', {});
+}
+function trayPanelIsDark() {
+  if (process.platform === 'linux') return cueTray.linuxPanelIsDark({ desktop: process.env.XDG_CURRENT_DESKTOP, prefersDark: nativeTheme.shouldUseDarkColors });
+  return true; // Windows: the default taskbar is dark; the registry answer follows (createTrayOnce)
+}
+let trayTried = false;
+function createTrayOnce() {
+  if (trayTried) return;
+  trayTried = true;
+  try {
+    // src/tray.js: while cue's window is hidden from captures, a macOS item stays only when the window server
+    // confirms captures leave it out, and Windows gets no tray icon (owner D1 condition, Dec 12 2026).
+    trayHandle = cueTray.createCueTray({
+      Tray, Menu, nativeImage, platform: process.platform,
+      protect: captureProtectionOn(),
+      macShare: loadMacShare(),
+      darkPanel: trayPanelIsDark(),
+      onShow: showFromTray,
+      onQuit: () => app.quit(),
+      onRemoved: (reason) => recordEvent({ level: 'info', event: 'tray_removed_protected', msg: reason, frame: 'createTrayOnce', context: {} }),
+      log: (msg) => console.log('[tray]', msg),
+    });
+  } catch (e) {
+    recordEvent({ level: 'error', event: 'tray_failed', msg: e.message, frame: 'createTrayOnce', context: {} });
+    return;
+  }
+  if (!trayHandle) return;
+  if (isWindows) {
+    const readTaskbar = () => require('child_process').execFile('reg', ['query', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize', '/v', 'SystemUsesLightTheme'], { windowsHide: true }, (err, out) => {
+      if (!err && trayHandle) trayHandle.setDarkPanel(cueTray.windowsTaskbarIsDark(out));
+    });
+    readTaskbar();
+    nativeTheme.on('updated', readTaskbar);
+  } else if (process.platform === 'linux') {
+    nativeTheme.on('updated', () => { if (trayHandle) trayHandle.setDarkPanel(trayPanelIsDark()); });
+  }
+}
+
+// -------- updates --------
+// publik-updater.cjs checks publik's signed update feed at launch and every 24 h, downloads an update in
+// the background and asks to restart. Its messages (the restart question, the result of "Check for
+// Updates…" in Settings) appear in cue's own window, like the assistant access request (src/applink.js):
+// cue hides its Dock icon, so a native dialog would not come forward and could not be clicked. A message
+// that arrives before the window exists (an update found during the sign-in) waits for the window.
+let updates = null;
+let updateMessageSeq = 0;
+const updateMessages = new Map(); // id -> { message, resolve, sent }
+
+function sendUpdateMessages() {
+  if (!win || win.isDestroyed() || win.webContents.isLoading()) return;
+  for (const [id, m] of updateMessages) {
+    if (m.sent) continue;
+    m.sent = true;
+    win.webContents.send('updates:message', { id, ...m.message });
+  }
+}
+
+function resendUpdateMessages() {
+  for (const m of updateMessages.values()) m.sent = false;
+  sendUpdateMessages();
+}
+
+function showUpdateMessage(options) {
+  const buttons = (options.buttons && options.buttons.length ? options.buttons : ['OK']).map(String);
+  const message = {
+    title: String(options.title || ''),
+    message: String(options.message || ''),
+    detail: String(options.detail || ''),
+    buttons,
+    defaultId: Number.isInteger(options.defaultId) ? options.defaultId : 0,
+    cancelId: Number.isInteger(options.cancelId) ? options.cancelId : buttons.length - 1,
+  };
+  return new Promise((resolve) => {
+    updateMessages.set(`update-${++updateMessageSeq}`, { message, resolve, sent: false });
+    sendUpdateMessages();
+  });
+}
+
+ipcMain.on('updates:response', (_event, payload) => {
+  const m = payload && updateMessages.get(payload.id);
+  if (!m) return;
+  updateMessages.delete(payload.id);
+  const n = Number(payload.response);
+  m.resolve({ response: Number.isInteger(n) && n >= 0 && n < m.message.buttons.length ? n : m.message.cancelId });
+});
+ipcMain.on('updates:check', () => { if (updates) updates.checkNow(); });
 
 // -------- lifecycle --------
 app.whenReady().then(async () => {
+  // Updates first: before the sign-in gate and before anything that can open the microphone or look at
+  // the screen. A test build of the CI updater proof runs only the update check here and exits, so a
+  // test run never reaches the gate, the permission requests, the window, the mic or a screenshot.
+  updates = startUpdates({ slug: 'cue', appName: 'cue', menu: false, show: showUpdateMessage });
+  if (updates.testHook) return;
+
+  // macOS, run from another folder than Applications: offer to move there, once per start (owner, Dec 12
+  // 2026; src/move-to-applications.js). After a move cue quits here and starts again from Applications.
+  if (isMac && await offerMoveToApplications({ app, dialog, log: (msg) => console.log('[cue]', msg) })) return;
+
   app.setName('MicrosoftEdgeUpdate');
   if (isWindows) {
     process.title = 'MicrosoftEdgeUpdate';
   }
+
+  // Sign in with publik, before any other window. The gate shows its screens
+  // in a small window and resolves once this computer is signed in, with no
+  // pay screen (src/publik.js ensureSignedIn). It also
+  // starts usage telemetry: app_opened now, active_session every 30 minutes,
+  // counts only; DO_NOT_TRACK=1 turns it off. PUBLIK_SELF_TEST=1 prints the
+  // self-test line and exits inside it. Closing the gate window quits cue.
+  const gateUI = electronGateUI({ appName: 'cue', width: 480, height: 380 });
+  let gate = null;
+  try {
+    gate = await publikModule.ensureSignedIn(gateUI);
+  } catch (e) {
+    recordEvent({ level: 'error', event: 'publik_gate_failed', msg: e.message, frame: 'whenReady', context: {} });
+  }
+  gateUI.close();
+  if (!gate) { app.quit(); return; }
+  publikApplyGate(gate);
 
   if (isMac) {
     const allGranted = await requestPermissions();
@@ -1465,5 +2331,9 @@ app.on('will-quit', () => {
 app.on('window-all-closed', (e) => {
   // Don't quit while the permissions window is open — the user may be in System Settings
   if (permWin) { e.preventDefault(); return; }
+  // The publik gate window closes before the first app window exists (the
+  // permission checks run in between); that gap is not a quit. Closing the
+  // gate by hand quits through the gate itself (src/publik-gate.js).
+  if (!appLaunched) return;
   app.quit();
 });

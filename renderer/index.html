@@ -24,7 +24,7 @@
       </button>
       <div class="tb-divider"></div>
       <div class="tb-opacity-wrap">
-        <button class="tb-opacity" id="opacity-btn" title="Opacity" aria-label="Opacity" aria-expanded="false">
+        <button class="tb-opacity" id="opacity-btn" title="Window opacity" aria-label="Window opacity" aria-expanded="false">
           <span class="ic"></span>
         </button>
         <div id="opacity-popover" class="opacity-popover hidden">
@@ -112,81 +112,36 @@
 
       <!-- Tab bar -->
       <div class="s-tabs">
-        <button class="s-tab on" data-tab="keys">🔑 API Keys</button>
+        <button class="s-tab on" data-tab="keys" id="s-tab-main">🪙 publik</button>
         <button class="s-tab" data-tab="transcription">🔉 Audio</button>
+        <button class="s-tab" data-tab="resume">📄 Résumé</button>
         <button class="s-tab" data-tab="style">✨ Style</button>
         <button class="s-tab" data-tab="appearance">🌗 Appearance</button>
       </div>
 
-      <!-- Tab: Keys -->
+      <!-- Tab: publik (first). The publik card comes first; every key and
+           provider control sits in the closed "Use your own API key instead"
+           section at the bottom. -->
       <div class="s-body s-tab-pane" data-pane="keys">
-        <label class="s-label">Provider</label>
-        <div class="s-seg" id="provider-seg">
-          <button data-provider="publik" id="provider-publik" class="hidden">publik API <span class="s-default-badge">default</span></button>
-          <button data-provider="cerebras">Cerebras</button>
-          <button data-provider="openai">OpenAI</button>
-          <button data-provider="anthropic">Anthropic</button>
-          <button data-provider="gemini">Gemini</button>
-          <button data-provider="groq">Groq</button>
-          <button data-provider="custom">Custom</button>
-          <button data-provider="ollama">Ollama</button>
-          <button data-provider="minimax">MiniMax</button>
-          <button data-provider="deepseek">DeepSeek</button>
-          <button data-provider="azure">Azure AI</button>
-        </div>
-
-        <label class="s-label">API keys &amp; URLs <span class="s-hint">stored locally · never sent to any server</span></label>
-        <div class="s-field" data-key-for="cerebras"><span>Cerebras</span><input id="key-cerebras" type="password" placeholder="csk-..." autocomplete="off" /></div>
-        <div class="s-field" data-key-for="openai"><span>OpenAI</span><input id="key-openai" type="password" placeholder="sk-..." autocomplete="off" /></div>
-        <div class="s-field" data-key-for="anthropic"><span>Anthropic</span><input id="key-anthropic" type="password" placeholder="sk-ant-..." autocomplete="off" /></div>
-        <div class="s-field" data-key-for="gemini"><span>Gemini</span><input id="key-gemini" type="password" placeholder="AIza..." autocomplete="off" /></div>
-        <div class="s-field" data-key-for="deepgram"><span>Deepgram</span><input id="key-deepgram" type="password" placeholder="dg-..." autocomplete="off" /></div>
-        <div class="s-field" data-key-for="groq"><span>Groq</span><input id="key-groq" type="password" placeholder="gsk_..." autocomplete="off" /></div>
-        <div class="s-field" data-key-for="custom"><span>Custom</span><input id="key-custom" type="password" placeholder="optional" autocomplete="off" /></div>
-        <div class="s-field" data-key-for="minimax"><span>MiniMax</span><input id="key-minimax" type="password" placeholder="MiniMax API key" autocomplete="off" /></div>
-
-        <div id="minimax-region-settings" class="hidden">
-          <label class="s-label">MiniMax region <span class="s-hint">keys are region-bound — a Global key will 401 against China, and vice versa</span></label>
-          <div class="s-seg" id="minimax-region-seg">
-            <button data-region="global_en">Global</button>
-            <button data-region="cn_zh">China</button>
-          </div>
-        </div>
-
-        <div id="custom-endpoint-settings" class="hidden">
-          <label class="s-label" for="base-url">Custom endpoint <span class="s-hint">OpenAI-compatible chat API</span></label>
-          <div class="s-field"><span>Base URL</span><input id="base-url" type="url" placeholder="http://127.0.0.1:18789/v1" autocomplete="off" spellcheck="false" /></div>
-          <div class="s-help">Your Custom key and LLM requests are sent to this URL. To also use it for speech-to-text, pick Custom on the Audio tab — otherwise transcription uses OpenAI or Groq.</div>
-        </div>
-
-        <!-- publik API: the packaged-build default. Text and buttons are filled by
-             renderPublikBlock() from publik:state so the copy has one source. -->
+        <!-- Text and buttons are filled by renderPublikBlock() from publik:state
+             and renderer/publik-card.js, so the copy has one source. -->
         <div id="publik-settings" class="publik-card hidden">
-          <div class="publik-line" id="publik-status-note">Not connected</div>
+          <div class="publik-lede" id="publik-lede">cue runs on your publik balance. You need no API key.</div>
+          <div class="publik-line" id="publik-status-note">Not connected.</div>
           <div class="publik-line warn hidden" id="publik-low-note"></div>
+          <button id="publik-primary" class="s-action primary publik-primary hidden"></button>
           <div class="s-note" id="publik-cost-note"></div>
           <details class="publik-why" id="publik-why">
             <summary id="publik-why-summary">Why it costs money</summary>
             <div class="s-note" id="publik-why-text"></div>
           </details>
           <div class="s-note" id="publik-data-note"></div>
-          <div class="whisper-actions">
-            <button id="publik-setup" class="s-action hidden">Set up publik API</button>
-            <button id="publik-link" class="s-action primary hidden">Link this computer &amp; pick a plan</button>
+          <div class="whisper-actions publik-secondary">
+            <button id="publik-manage" class="s-action hidden">Manage plan</button>
             <button id="publik-add-credit" class="s-action hidden">Add a plan or pack</button>
-            <button id="publik-reconnect" class="s-action hidden">Reconnect</button>
-            <button id="publik-pricing" class="s-action">How pricing works</button>
-            <button id="publik-byo" class="s-action">Use my own key instead</button>
-            <button id="publik-disconnect" class="s-action danger hidden">Disconnect publik API</button>
+            <button id="publik-pricing" class="s-action">Pricing page</button>
+            <button id="publik-disconnect" class="s-action danger hidden">Disconnect publik</button>
           </div>
-        </div>
-        <div class="s-field" data-key-for="ollama"><span>Ollama URL</span><input id="key-ollama" type="text" placeholder="http://localhost:11434" autocomplete="off" /></div>
-        <div class="s-field" data-key-for="deepseek"><span>DeepSeek</span><input id="key-deepseek" type="password" placeholder="sk-..." autocomplete="off" /></div>
-        <div class="s-field" data-key-for="azure"><span>Azure AI Foundry</span><input id="key-azure" type="password" placeholder="azure key or Entra token" autocomplete="off" /></div>
-
-        <div id="azure-endpoint-settings" class="hidden">
-          <label class="s-label" for="azure-endpoint">Azure endpoint <span class="s-hint">Azure OpenAI: https://&lt;resource&gt;.openai.azure.com/openai · AI Foundry: https://&lt;host&gt;.cognitiveservices.azure.com (cue adds /openai/v1)</span></label>
-          <div class="s-field"><span>Endpoint</span><input id="azure-endpoint" type="text" placeholder="https://host.cognitiveservices.azure.com" autocomplete="off" /></div>
         </div>
 
         <label class="s-label">Models <span class="s-hint">fast = Smart off · smart = Smart on</span></label>
@@ -196,19 +151,71 @@
         <label class="s-label">Assistant access <span class="s-hint">programs allowed to see what cue is doing</span></label>
         <div class="s-callers" id="applink-callers"></div>
 
+        <details id="byo-section" class="byo-section">
+          <summary id="byo-summary"><span id="byo-title">Use your own API key instead</span> <span class="s-hint" id="byo-current"></span></summary>
+          <div class="byo-body">
+            <label class="s-label">Provider</label>
+            <div class="s-seg s-seg-wrap" id="provider-seg">
+              <button data-provider="cerebras">Cerebras</button>
+              <button data-provider="openai">OpenAI</button>
+              <button data-provider="anthropic">Anthropic</button>
+              <button data-provider="gemini">Gemini</button>
+              <button data-provider="groq">Groq</button>
+              <button data-provider="custom">Custom</button>
+              <button data-provider="ollama">Ollama</button>
+              <button data-provider="minimax">MiniMax</button>
+              <button data-provider="deepseek">DeepSeek</button>
+              <button data-provider="azure">Azure AI</button>
+            </div>
+
+            <label class="s-label">API keys &amp; URLs <span class="s-hint">stored locally · never sent to any server</span></label>
+            <div class="s-field" data-key-for="cerebras"><span>Cerebras</span><input id="key-cerebras" type="password" placeholder="csk-..." autocomplete="off" /></div>
+            <div class="s-field" data-key-for="openai"><span>OpenAI</span><input id="key-openai" type="password" placeholder="sk-..." autocomplete="off" /></div>
+            <div class="s-field" data-key-for="anthropic"><span>Anthropic</span><input id="key-anthropic" type="password" placeholder="sk-ant-..." autocomplete="off" /></div>
+            <div class="s-field" data-key-for="gemini"><span>Gemini</span><input id="key-gemini" type="password" placeholder="AIza..." autocomplete="off" /></div>
+            <div class="s-field" data-key-for="deepgram"><span>Deepgram</span><input id="key-deepgram" type="password" placeholder="dg-..." autocomplete="off" /></div>
+            <div class="s-field" data-key-for="groq"><span>Groq</span><input id="key-groq" type="password" placeholder="gsk_..." autocomplete="off" /></div>
+            <div class="s-field" data-key-for="custom"><span>Custom</span><input id="key-custom" type="password" placeholder="optional" autocomplete="off" /></div>
+            <div class="s-field" data-key-for="minimax"><span>MiniMax</span><input id="key-minimax" type="password" placeholder="MiniMax API key" autocomplete="off" /></div>
+
+            <div id="minimax-region-settings" class="hidden">
+              <label class="s-label">MiniMax region <span class="s-hint">keys are region-bound — a Global key will 401 against China, and vice versa</span></label>
+              <div class="s-seg" id="minimax-region-seg">
+                <button data-region="global_en">Global</button>
+                <button data-region="cn_zh">China</button>
+              </div>
+            </div>
+
+            <div id="custom-endpoint-settings" class="hidden">
+              <label class="s-label" for="base-url">Custom endpoint <span class="s-hint">OpenAI-compatible chat API</span></label>
+              <div class="s-field"><span>Base URL</span><input id="base-url" type="url" placeholder="http://127.0.0.1:18789/v1" autocomplete="off" spellcheck="false" /></div>
+              <div class="s-help">Your Custom key and LLM requests are sent to this URL. To also use it for speech-to-text, pick Custom on the Audio tab — otherwise transcription uses OpenAI or Groq.</div>
+            </div>
+
+            <div class="s-field" data-key-for="ollama"><span>Ollama URL</span><input id="key-ollama" type="text" placeholder="http://localhost:11434" autocomplete="off" /></div>
+            <div class="s-field" data-key-for="deepseek"><span>DeepSeek</span><input id="key-deepseek" type="password" placeholder="sk-..." autocomplete="off" /></div>
+            <div class="s-field" data-key-for="azure"><span>Azure AI Foundry</span><input id="key-azure" type="password" placeholder="azure key or Entra token" autocomplete="off" /></div>
+
+            <div id="azure-endpoint-settings" class="hidden">
+              <label class="s-label" for="azure-endpoint">Azure endpoint <span class="s-hint">Azure OpenAI: https://&lt;resource&gt;.openai.azure.com/openai · AI Foundry: https://&lt;host&gt;.cognitiveservices.azure.com (cue adds /openai/v1)</span></label>
+              <div class="s-field"><span>Endpoint</span><input id="azure-endpoint" type="text" placeholder="https://host.cognitiveservices.azure.com" autocomplete="off" /></div>
+            </div>
+          </div>
+        </details>
+
         <div class="s-status" id="s-status"></div>
       </div>
 
       <!-- Tab: Transcription -->
       <div class="s-body s-tab-pane hidden" data-pane="transcription">
-        <label class="s-label">Speech-to-text provider</label>
+        <label class="s-label">Transcription <span class="s-hint">Auto works for most people</span></label>
         <div class="s-seg s-seg-wrap" id="stt-provider-seg">
           <button data-stt-provider="auto">Auto</button>
           <button data-stt-provider="local">Local</button>
           <button data-stt-provider="openai">OpenAI</button>
           <button data-stt-provider="custom">Custom</button>
         </div>
-        <div class="s-note">Local mode keeps microphone and meeting audio on this computer. It never silently falls back to a cloud transcription provider. Custom sends audio to the Base URL and Custom key set on the API Keys tab (requires both).</div>
+        <div class="s-note">Auto uses your publik account. Local keeps your audio on this computer and never sends it anywhere. OpenAI and Custom use your own key from “Use your own API key instead” on the first tab (Custom also needs its Base URL).</div>
 
         <label class="s-label">Meeting audio <span class="s-hint">transcribe the other side of a call</span></label>
         <div class="s-seg" id="meeting-audio-seg">
@@ -219,7 +226,7 @@
 
         <div class="whisper-card">
           <div class="whisper-runtime-row">
-            <span class="s-label">whisper.cpp runtime</span>
+            <span class="s-label">Local transcription on this computer</span>
             <span id="whisper-runtime-status" class="whisper-badge">Checking…</span>
           </div>
 
@@ -250,7 +257,7 @@
             <span>CPU threads</span>
             <input id="whisper-threads" type="number" min="0" max="64" step="1" value="0" />
           </div>
-          <div class="s-note">Use 0 for whisper.cpp's default. English-only models always use English regardless of the language setting.</div>
+          <div class="s-note">Only for Local. CPU threads 0 = automatic. English-only models always use English.</div>
         </div>
 
         <div class="s-status" id="whisper-status"></div>
@@ -259,6 +266,16 @@
         <div class="s-field"><span>Track slides</span><input id="slides-enabled" type="checkbox" style="width:auto;" /></div>
         <div class="s-field"><span>Check every (ms)</span><input id="slides-interval" type="number" min="1500" max="15000" step="500" value="3000" /></div>
         <div class="s-note">Captures a tiny hash every few seconds, captions only on stable change with your chat model. No images stored; clear with transcript.</div>
+      </div>
+
+      <!-- Tab: Résumé (restored Dec 2026: the README promised it, a user looked for it, the answer engine still uses it) -->
+      <div class="s-body s-tab-pane hidden" data-pane="resume">
+        <label class="s-label" for="resume-text">Résumé / professional background <span class="s-hint">optional · tailors career answers to you</span></label>
+        <div class="s-field s-upload"><button class="s-action" id="upload-resume-btn">Import PDF/DOCX</button><span class="s-filename" id="resume-filename"></span></div>
+        <textarea id="resume-text" rows="10" spellcheck="false" placeholder="Paste your résumé or a short professional background here."></textarea>
+        <div class="s-hint-block">
+          cue uses this as the factual reference for career questions and says when it does not cover a detail. Stored locally; sent only to the AI provider when cue answers. Clear the box and press Done to remove it.
+        </div>
       </div>
 
       <!-- Tab: Style -->
@@ -286,6 +303,12 @@
         </div>
       </div>
 
+      <!-- Under every tab: cue has no menu bar (no Dock icon, a frameless window), so the
+           "Check for Updates…" item of publik-updater.cjs is here. Hidden on Linux (manual download). -->
+      <div class="s-foot">
+        <button id="s-check-updates" class="s-action">Check for Updates…</button>
+      </div>
+
 
     </div>
   </div>
@@ -297,7 +320,11 @@
       <div class="ob-icon" id="ob-icon"></div>
       <div class="ob-title" id="ob-title"></div>
       <div class="ob-body" id="ob-body"></div>
+      <!-- A step's failure (publik setup): outside the scrolling text so it is always in view. -->
+      <div class="ob-error hidden" id="ob-error" role="alert"></div>
       <div class="ob-buttons" id="ob-buttons"></div>
+      <!-- Fine print under a step's buttons (the publik step: cost, data path, terms). -->
+      <div class="ob-after hidden" id="ob-after"></div>
       <div class="ob-actions">
         <button id="ob-skip" class="ob-ghost">Skip</button>
         <div class="spacer"></div>
@@ -321,7 +348,19 @@
     </div>
   </div>
 
+  <!-- Update messages (publik-updater.cjs): the restart question and the result of Check for
+       Updates…. In-window for the same reason as the access request above. -->
+  <div id="update-scrim" class="hidden">
+    <div id="update-sheet" class="glass" role="alertdialog" aria-labelledby="up-title" aria-describedby="up-body">
+      <div class="cs-title" id="up-title"></div>
+      <div class="cs-body" id="up-body"></div>
+      <div class="cs-actions" id="up-actions"></div>
+    </div>
+  </div>
+
   <script src="icons.js"></script>
+  <script src="tips.js"></script>
+  <script src="publik-card.js"></script>
   <script src="renderer.js"></script>
 </body>
 </html>

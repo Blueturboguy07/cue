@@ -35,9 +35,12 @@ test('mac config never auto-publishes and only claims hardened runtime / notariz
     delete process.env.APPLE_TEAM_ID;
     const unsigned = require('../electron-builder.cjs');
 
-    // publish:null is what stops electron-builder auto-publishing an
-    // ad-hoc build over a real release asset just because GH_TOKEN is set.
-    assert.equal(unsigned.publish, null);
+    // The only publish entry is the "generic" update feed: electron-builder
+    // never uploads to a generic provider, which is what stops it
+    // auto-publishing an ad-hoc build over a real release asset just because
+    // GH_TOKEN is set (it used to be publish:null; the self-updater needs the
+    // feed URL in the app, docs/updates.md).
+    assert.deepEqual(unsigned.publish, { provider: 'generic', url: 'https://publikhq.com/api/updates/cue/' });
     // No cert -> must not claim hardened runtime or notarization (would
     // otherwise fail the build outright, or worse, silently no-op).
     assert.equal(unsigned.mac.identity, null);
@@ -51,7 +54,7 @@ test('mac config never auto-publishes and only claims hardened runtime / notariz
     process.env.APPLE_TEAM_ID = 'TEAMID1234';
     const signed = require('../electron-builder.cjs');
 
-    assert.equal(signed.publish, null);
+    assert.deepEqual(signed.publish, unsigned.publish);
     assert.equal(signed.mac.identity, undefined); // let electron-builder discover the keychain identity
     assert.equal(signed.mac.hardenedRuntime, true);
     assert.equal(signed.mac.notarize, true);
@@ -64,7 +67,8 @@ test('mac config never auto-publishes and only claims hardened runtime / notariz
 test('mac config ships the zip target with entitlements files that exist on disk', () => {
   delete require.cache[require.resolve('../electron-builder.cjs')];
   const builder = require('../electron-builder.cjs');
-  assert.deepEqual(builder.mac.target, [{ target: 'zip', arch: ['x64', 'arm64'] }]);
+  // One universal zip since blind test r2 (test/release-pipeline-r2.test.js).
+  assert.deepEqual(builder.mac.target, [{ target: 'zip', arch: ['universal'] }]);
   const root = path.join(__dirname, '..');
   assert.ok(fs.existsSync(path.join(root, builder.mac.entitlements)));
   assert.ok(fs.existsSync(path.join(root, builder.mac.entitlementsInherit)));
