@@ -203,7 +203,9 @@ function describePublikError(error, model) {
   return described ? publikError(described.message, described.action) : null;
 }
 
-function formatProviderErrorMessage(error, provider, model) {
+// hasPicture: false when the request carried no picture, so that no answer from
+// the server is ever explained by one.
+function formatProviderErrorMessage(error, provider, model, { hasPicture = true } = {}) {
   // An empty or cut answer already carries its plain sentence (settleAnswer).
   if (error && error.emptyAnswer) return error;
   const label = normalizeProviderName(provider);
@@ -240,7 +242,7 @@ function formatProviderErrorMessage(error, provider, model) {
     return `${label} model${modelHint} is unavailable (404) — it may have been renamed, retired by the provider, or misspelled. Open Settings and pick a current model for ${label} (or clear the field to use cue's default), then try again.`;
   }
 
-  if (isUnsupportedImageError(error)) {
+  if (hasPicture && isUnsupportedImageError(error)) {
     return unsupportedImageMessage(provider, model);
   }
 
@@ -983,9 +985,10 @@ function createLLM(settings) {
       // publik branches return an Error carrying `.action`; the string
       // branches keep working unchanged.
       const wrap = (error, failedModel) => {
-        const wrapped = formatProviderErrorMessage(error, provider, failedModel);
+        const hasPicture = !!args.imageDataUrl;
+        const wrapped = formatProviderErrorMessage(error, provider, failedModel, { hasPicture });
         const err = wrapped instanceof Error ? wrapped : new Error(wrapped);
-        if (isUnsupportedImageError(error)) err.unsupportedImage = true;
+        if (hasPicture && isUnsupportedImageError(error)) err.unsupportedImage = true;
         return err;
       };
       try {
