@@ -557,6 +557,130 @@ test('A4: isUnsupportedImageError and formatProviderErrorMessage agree on 400/42
   assert.ok(largeText.includes('Image is too large'));
 });
 
+const EDGE_NON_UNSUPPORTED_400_MESSAGES = [
+  'Image format image/webp is not supported',
+  'This model does not support image format webp',
+  "Invalid value for 'content': expected a string, got null.",
+  'messages[0].content[1].text must be a string',
+  'tools are not supported'
+];
+
+test('A4: format-specific, null-content, nested-text, and tools 400s stay as they were', async () => {
+  const rng = makeRng(SEED + 41);
+  let nextMessage = EDGE_NON_UNSUPPORTED_400_MESSAGES[0];
+
+  await withLocalServer((_req, res) => {
+    res.writeHead(400, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ error: { message: nextMessage, type: 'invalid_request_error' } }));
+  }, async ({ baseUrl, requests }) => {
+    for (let i = 0; i < EDGE_NON_UNSUPPORTED_400_MESSAGES.length; i++) {
+      nextMessage = EDGE_NON_UNSUPPORTED_400_MESSAGES[i];
+      const { provider, model } = UNKNOWN_MODEL_CASES[i % UNKNOWN_MODEL_CASES.length];
+      const smart = rng() < 0.5;
+      const userText = randomText(rng, `a4-edge1-${i}`);
+      const imageDataUrl = randomImageDataUrl(rng);
+      const beforeCount = requests.length;
+
+      const directErr = Object.assign(new Error(`400 ${nextMessage}`), {
+        status: 400,
+        error: { message: nextMessage, type: 'invalid_request_error' }
+      });
+      assert.equal(
+        isUnsupportedImageError(directErr),
+        false,
+        `A4 edge (1) violated: isUnsupportedImageError misclassified "${nextMessage}"`
+      );
+      const formatted = formatProviderErrorMessage(directErr, provider, model);
+      const formattedText = formatted instanceof Error ? formatted.message : formatted;
+      assert.ok(
+        formattedText.includes(nextMessage),
+        `A4 edge (1) violated: formatProviderErrorMessage rewrote "${nextMessage}" into "${formattedText}"`
+      );
+
+      const llm = createLLM(makeSettings(provider, model, { smart, baseUrl }));
+      let caught = null;
+      try {
+        await llm.stream({
+          system: 'Be concise.',
+          turns: randomTurns(rng, userText),
+          imageDataUrl,
+          onToken: () => {}
+        });
+      } catch (err) {
+        caught = err;
+      }
+
+      assert.equal(requests.length - beforeCount, 1, 'must make exactly 1 request');
+      assert.ok(caught instanceof Error, 'must reject on 400');
+      assert.notEqual(
+        caught.unsupportedImage,
+        true,
+        `A4 edge (1) violated on wire: "${nextMessage}" was misclassified as unsupportedImage`
+      );
+      assert.ok(
+        caught.message.includes(nextMessage),
+        `A4 edge (1) violated on wire: expected original message "${nextMessage}", got "${caught.message}"`
+      );
+    }
+  });
+});
+
+test('A4: clear unsupported-image error must not appear when the question had no picture at all', async () => {
+  const rng = makeRng(SEED + 42);
+  const serverBodies = [
+    ...CONTENT_STRING_OR_UNSUP_BODIES,
+    ...DOES_NOT_SUPPORT_IMAGE_BODIES
+  ];
+  let nextStatus = 400;
+  let nextBody = serverBodies[0];
+
+  await withLocalServer((_req, res) => {
+    res.writeHead(nextStatus, { 'content-type': 'application/json' });
+    res.end(JSON.stringify(nextBody));
+  }, async ({ baseUrl, requests }) => {
+    for (let i = 0; i < serverBodies.length; i++) {
+      const { provider, model } = UNKNOWN_MODEL_CASES[i % UNKNOWN_MODEL_CASES.length];
+      nextStatus = i % 2 === 0 ? 400 : 422;
+      nextBody = serverBodies[i];
+      const noImageVariant = [undefined, null, ''][i % 3];
+      const userText = randomText(rng, `a4-noimg-${i}`);
+      const beforeCount = requests.length;
+
+      const llm = createLLM(makeSettings(provider, model, { smart: i % 2 === 1, baseUrl }));
+      const params = {
+        system: 'Be concise.',
+        turns: randomTurns(rng, userText),
+        onToken: () => {}
+      };
+      if (noImageVariant !== undefined) params.imageDataUrl = noImageVariant;
+
+      let caught = null;
+      try {
+        await llm.stream(params);
+      } catch (err) {
+        caught = err;
+      }
+
+      assert.equal(requests.length - beforeCount, 1, 'must make exactly 1 request');
+      assert.ok(caught instanceof Error, 'must reject on 400/422');
+      assert.notEqual(
+        caught.unsupportedImage,
+        true,
+        `A4 edge (2) violated: no-picture question got unsupportedImage === true for server message "${nextBody.error.message}" (got: "${caught.message}")`
+      );
+      assert.notEqual(
+        caught.message,
+        unsupportedImageMessage(provider, model),
+        `A4 edge (2) violated: no-picture question got clear unsupported-image message for "${nextBody.error.message}"`
+      );
+      assert.ok(
+        caught.message.includes(nextBody.error.message),
+        `A4 edge (2) violated: no-picture question should keep original server error "${nextBody.error.message}", got "${caught.message}"`
+      );
+    }
+  });
+});
+
 // ---- A5: slide captions stop after first such error and tell the person once -
 
 function createSlidesHarness(settings) {
