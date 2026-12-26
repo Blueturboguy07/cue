@@ -203,7 +203,9 @@ function describePublikError(error, model) {
   return described ? publikError(described.message, described.action) : null;
 }
 
-function formatProviderErrorMessage(error, provider, model) {
+// hasPicture: false when the request carried no picture, so that no answer from
+// the server is ever explained by one.
+function formatProviderErrorMessage(error, provider, model, { hasPicture = true } = {}) {
   // An empty or cut answer already carries its plain sentence (settleAnswer).
   if (error && error.emptyAnswer) return error;
   const label = normalizeProviderName(provider);
@@ -240,6 +242,10 @@ function formatProviderErrorMessage(error, provider, model) {
     return `${label} model${modelHint} is unavailable (404) — it may have been renamed, retired by the provider, or misspelled. Open Settings and pick a current model for ${label} (or clear the field to use cue's default), then try again.`;
   }
 
+  if (hasPicture && isUnsupportedImageError(error)) {
+    return unsupportedImageMessage(provider, model);
+  }
+
   return rawMessage || 'Unknown LLM error.';
 }
 
@@ -254,6 +260,76 @@ const MINIMAX_BASE_URLS = {
   global_en: 'https://api.minimax.io/v1',
   cn_zh: 'https://api.minimaxi.com/v1'
 };
+
+// Text-only models reject multipart [{type:'text'},{type:'image_url'}] arrays
+// (for example, Groq returns HTTP 400 "messages[1].content must be a string"
+// on llama-3.1-8b-instant and llama-3.3-70b-versatile). Never send a picture
+// part to a text-only model, and never drop the picture silently: tell the
+// user this model cannot see pictures and name a vision model that can.
+const GROQ_BASE_URL = 'https://api.groq.com/openai/v1';
+const GROQ_VISION_MODEL_RE = /llama-4-(?:scout|maverick)|(?:^|[-_/])vision(?:[-_/]|$)/i;
+const MINIMAX_TEXT_ONLY_MODEL_RE = /^(?:minimax-m2(?:\.\d+)?|minimax-text|abab)/i;
+const OPENAI_TEXT_ONLY_MODEL_RE = /^(?:gpt-3\.5|o1-(?:mini|preview)|o3-mini|text-|babbage-|davinci-)/i;
+const CEREBRAS_TEXT_ONLY_MODEL_RE = /^(?:llama-?3\.[13]|gpt-oss|deepseek-r1|qwen-3-(?:32b|235b))/i;
+const DEEPSEEK_TEXT_ONLY_MODEL_RE = /^deepseek-(?:v2|v3|r1|coder)(?:[-.]|$)/i;
+
+const VISION_MODEL_SUGGESTIONS = {
+  groq: 'meta-llama/llama-4-scout-17b-16e-instruct or meta-llama/llama-4-maverick-17b-128e-instruct',
+  minimax: 'MiniMax-M3',
+  openai: 'gpt-4o-mini or gpt-4o',
+  azure: 'gpt-4o-mini or gpt-4o',
+  cerebras: 'qwen-3.8-27b or llama-3.2-11b-vision-instruct',
+  deepseek: 'deepseek-flash or deepseek-v4-pro',
+  publik: 'publik-balanced'
+};
+
+function groqAcceptsImages(model) {
+  return GROQ_VISION_MODEL_RE.test(String(model || '').trim());
+}
+
+function modelAcceptsImages(provider, model) {
+  const m = String(model || '').trim();
+  if (!m) return true;
+  if (provider === 'groq') return groqAcceptsImages(m);
+  if (provider === 'minimax') return !MINIMAX_TEXT_ONLY_MODEL_RE.test(m);
+  if (provider === 'openai' || provider === 'azure') return !OPENAI_TEXT_ONLY_MODEL_RE.test(m);
+  if (provider === 'cerebras') return !CEREBRAS_TEXT_ONLY_MODEL_RE.test(m);
+  if (provider === 'deepseek') return !DEEPSEEK_TEXT_ONLY_MODEL_RE.test(m);
+  if (provider === PUBLIK_PROVIDER) return m.toLowerCase() !== publik.DEFAULT_MODELS.fast;
+  return true;
+}
+
+function unsupportedImageMessage(provider, model) {
+  const label = normalizeProviderName(provider);
+  const modelHint = model ? ` "${model}"` : '';
+  const suggestion = VISION_MODEL_SUGGESTIONS[provider];
+  if (suggestion) {
+    return `${label} model${modelHint} cannot see pictures or screenshots. Open Settings and switch to a vision model such as ${suggestion}, or choose a provider that supports images.`;
+  }
+  return `${label} model${modelHint} cannot see pictures or screenshots. Open Settings and switch to a vision-capable model or provider.`;
+}
+
+function unsupportedImageError(provider, model) {
+  const err = new Error(unsupportedImageMessage(provider, model));
+  err.unsupportedImage = true;
+  return err;
+}
+
+// A text-only model refuses a picture in one of two ways. Either it wants
+// content as one string, and each server words that differently: "'messages.1.content' :
+// value must be a string" (Groq), "messages[1].content must be a string",
+// "'messages[1].content': expected a string, got an array instead." (OpenAI).
+// "got null" is an empty message, not a picture.
+const CONTENT_MUST_BE_STRING_RE = /\bcontent['"`]?\s*:?\s*(?:value\s+)?(?:must be|should be|expected)\s+a\s+(?:valid\s+)?string(?!,?\s+(?:but\s+)?got\s+null)/i;
+// Or it says that it takes no pictures. An unsupported image format is another problem.
+const NO_IMAGE_SUPPORT_RE = /does not support (?:image|images|vision|multimodal)\b(?!\s+format)|\b(?:images?|image_urls?|vision|multimodal)(?:\s+(?:inputs?|content|data|requests?|urls?))?\s+(?:(?:is|are)\s+)?not supported|missing data required for image input/i;
+
+function isUnsupportedImageError(error) {
+  const status = error && (error.status || error.statusCode || error.response?.status);
+  if (status && status !== 400 && status !== 422) return false;
+  const rawMessage = (error && (error.message || String(error))) || '';
+  return CONTENT_MUST_BE_STRING_RE.test(rawMessage) || NO_IMAGE_SUPPORT_RE.test(rawMessage);
+}
 
 function stripDataUrl(dataUrl) {
   const m = /^data:(.+?);base64,(.*)$/s.exec(dataUrl || '');
@@ -959,6 +1035,9 @@ function createLLM(settings) {
       // An explicit maxTokens: undefined (or any non-number) falls back to the
       // default cap; it must never reach the request as NaN.
       if (!(Number.isFinite(args.maxTokens) && args.maxTokens > 0)) args.maxTokens = maxTokens;
+      if (args.imageDataUrl && !modelAcceptsImages(provider, useModel)) {
+        throw unsupportedImageError(provider, useModel);
+      }
       const visibleTokens = args.maxTokens;
       if (provider === PUBLIK_PROVIDER) {
         args.maxTokens = publikOutputCap(visibleTokens, useModel);
@@ -981,8 +1060,11 @@ function createLLM(settings) {
       // publik branches return an Error carrying `.action`; the string
       // branches keep working unchanged.
       const wrap = (error, failedModel) => {
-        const wrapped = formatProviderErrorMessage(error, provider, failedModel);
-        return wrapped instanceof Error ? wrapped : new Error(wrapped);
+        const hasPicture = !!args.imageDataUrl;
+        const wrapped = formatProviderErrorMessage(error, provider, failedModel, { hasPicture });
+        const err = wrapped instanceof Error ? wrapped : new Error(wrapped);
+        if (hasPicture && isUnsupportedImageError(error)) err.unsupportedImage = true;
+        return err;
       };
       try {
         return await streamWith(provider, args, minimaxRegion);
@@ -1012,7 +1094,7 @@ function streamWith(provider, args, minimaxRegion) {
   if (provider === CUSTOM_PROVIDER) return streamOpenAI(args);
   if (provider === PUBLIK_PROVIDER) return streamOpenAI(args);
   if (provider === 'ollama') return streamOllama(args);
-  if (provider === 'groq') return streamOpenAI({ ...args, baseURL: 'https://api.groq.com/openai/v1' });
+  if (provider === 'groq') return streamOpenAI({ ...args, baseURL: GROQ_BASE_URL });
   if (provider === 'cerebras') return streamOpenAI({ ...args, baseURL: CEREBRAS_BASE_URL });
   if (provider === 'minimax') return streamOpenAI({ ...args, baseURL: MINIMAX_BASE_URLS[minimaxRegion] || MINIMAX_BASE_URLS.global_en });
   if (provider === 'deepseek') return streamOpenAI({ ...args, baseURL: DEEPSEEK_BASE_URL });
@@ -1048,6 +1130,10 @@ module.exports = {
   normalizeProviderName,
   isQuotaError,
   isNotFoundError,
+  isUnsupportedImageError,
+  groqAcceptsImages,
+  modelAcceptsImages,
+  unsupportedImageMessage,
   geminiGenerationConfig,
   publikOutputCap,
   ownKeyOutputCap,

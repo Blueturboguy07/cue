@@ -276,7 +276,7 @@ function createSTT(settings) {
           const backOff = isQuotaError(e) || isRateLimitError(e);
           // publik failures come back as an Error with one action (Reconnect,
           // or a publikhq.com link); every other provider as a string.
-          const formatted = formatProviderErrorMessage(e, c.p, c.m);
+          const formatted = formatProviderErrorMessage(e, c.p, c.m, { hasPicture: false });
           const message = formatted instanceof Error ? formatted.message : formatted;
           lastErr = { status: e && e.status, code: e && e.code, message, provider: c.p, model: c.m };
           const retryAfterMs = retryAfterHeaderMs(e);

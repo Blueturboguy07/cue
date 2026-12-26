@@ -910,7 +910,7 @@ async function pollSlides() {
     recordEvent({ level: 'info', event: 'slide_captured', msg: 'slide ' + slideStore.count() + ' captioned' });
   } catch (e) {
     const msg = (e && e.message) || String(e);
-    if (/429|quota|401|403|model_not_found/i.test(msg)) {
+    if ((e && e.unsupportedImage) || /429|quota|401|403|model_not_found/i.test(msg)) {
       slideDisabled = true;
       send('status', { message: 'Slide captions paused: ' + msg });
     } else {
