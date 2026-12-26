@@ -247,7 +247,7 @@ function formatProviderErrorMessage(error, provider, model, { hasPicture = true 
     return `${label} model${modelHint} is unavailable (404) — it may have been renamed, retired by the provider, or misspelled. Open Settings and pick a current model for ${label} (or clear the field to use cue's default), then try again.`;
   }
 
-  if (hasPicture && isUnsupportedImageError(error)) {
+  if (hasPicture && provider !== PUBLIK_PROVIDER && isUnsupportedImageError(error)) {
     return unsupportedImageMessage(provider, model);
   }
 
@@ -273,7 +273,10 @@ const MINIMAX_BASE_URLS = {
 // model can see one. Only a request that is nothing without its picture
 // (needsPicture) stops with unsupportedImageError.
 const GROQ_BASE_URL = 'https://api.groq.com/openai/v1';
-const GROQ_VISION_MODEL_RE = /qwen-?3\.8|llama-4-(?:scout|maverick)|(?:^|[-_/])vision(?:[-_/]|$)/i;
+// Groq opens new models that see pictures, so this names the ones that do not.
+// Any other model gets the picture, and is asked again without it if its server
+// refuses it (canAskAgain).
+const GROQ_TEXT_ONLY_MODEL_RE = /^(?:[^/]+\/)?(?:gpt-oss|minimax-m2|llama-?3(?!\.2-(?:11|90)b)|qwen3-32b|qwen-qwq|kimi-k2|deepseek-r1|gemma2?-|mixtral|compound|allam)/i;
 const MINIMAX_TEXT_ONLY_MODEL_RE = /^(?:minimax-m2(?:\.\d+)?|minimax-text|abab)/i;
 const OPENAI_TEXT_ONLY_MODEL_RE = /^(?:gpt-3\.5|o1-(?:mini|preview)|o3-mini|text-|babbage-|davinci-)/i;
 const CEREBRAS_TEXT_ONLY_MODEL_RE = /^(?:llama-?3\.[13]|gpt-oss|deepseek-r1|qwen-3-(?:32b|235b))/i;
@@ -289,7 +292,7 @@ const VISION_MODEL_SUGGESTIONS = {
 };
 
 function groqAcceptsImages(model) {
-  return GROQ_VISION_MODEL_RE.test(String(model || '').trim());
+  return !GROQ_TEXT_ONLY_MODEL_RE.test(String(model || '').trim());
 }
 
 function modelAcceptsImages(provider, model) {
@@ -598,6 +601,17 @@ function requestOptions(signal) {
   return signal ? { signal } : undefined;
 }
 
+// A request with room to think can meet a limit that the plain cap passes. The
+// SDK answers a 429 by waiting and sending the same request two times more, so
+// this fetch tells it not to: canAskAgain then asks with the plain cap at once.
+async function refuseFast(input, init) {
+  const res = await fetch(input, init);
+  if (res.status !== 429) return res;
+  const headers = new Headers(res.headers);
+  headers.set('x-should-retry', 'false');
+  return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
+}
+
 // publik (OpenRouter behind it) always ends a stream with a finish reason and
 // "data: [DONE]". The SDK hides [DONE], so this fetch passes the bytes
 // through unchanged and notes whether it came. A stream that closed before
@@ -622,10 +636,11 @@ function doneWatcher() {
   return { seen, fetch: watchedFetch };
 }
 
-async function streamOpenAI({ apiKey, baseURL, model, system, turns, imageDataUrl, maxTokens, useMaxCompletionTokens, onToken, onActivity, onResponse, lengthCut, signal, watchDone }) {
+async function streamOpenAI({ apiKey, baseURL, model, system, turns, imageDataUrl, maxTokens, useMaxCompletionTokens, onToken, onActivity, onResponse, lengthCut, signal, watchDone, extraRoom }) {
   const OpenAI = require('openai');
   const watcher = watchDone ? doneWatcher() : null;
-  const client = new OpenAI({ apiKey, ...(baseURL ? { baseURL } : {}), ...(watcher ? { fetch: watcher.fetch } : {}) });
+  const ownFetch = watcher ? watcher.fetch : extraRoom ? refuseFast : null;
+  const client = new OpenAI({ apiKey, ...(baseURL ? { baseURL } : {}), ...(ownFetch ? { fetch: ownFetch } : {}) });
   const messages = [{ role: 'system', content: system }];
   turns.forEach((t, i) => {
     const last = i === turns.length - 1;
@@ -676,7 +691,7 @@ function normalizeAzureBaseURL(raw) {
   return u;
 }
 
-async function streamAzure({ apiKey, model, system, turns, imageDataUrl, maxTokens, onToken, onActivity, endpoint, lengthCut, signal }) {
+async function streamAzure({ apiKey, model, system, turns, imageDataUrl, maxTokens, onToken, onActivity, endpoint, lengthCut, signal, extraRoom }) {
   const url = normalizeAzureBaseURL(endpoint);
   if (!url) throw new Error('Missing Azure endpoint. Add your Azure AI Foundry or Azure OpenAI endpoint in Settings.');
   const messages = [{ role: 'system', content: system }];
@@ -694,7 +709,7 @@ async function streamAzure({ apiKey, model, system, turns, imageDataUrl, maxToke
   const OpenAI = require('openai');
   let client;
   if (/openai\.azure\.com/i.test(url)) {
-    client = new OpenAI.AzureOpenAI({ endpoint: url.replace(/\/openai$/i, ''), apiKey, apiVersion: '2024-10-21' });
+    client = new OpenAI.AzureOpenAI({ endpoint: url.replace(/\/openai$/i, ''), apiKey, apiVersion: '2024-10-21', ...(extraRoom ? { fetch: refuseFast } : {}) });
   } else {
     // Foundry / OpenAI-compatible base: force the `api-key` header and drop the
     // Authorization header the SDK adds by default (those hosts don't take a Bearer key).
@@ -702,7 +717,7 @@ async function streamAzure({ apiKey, model, system, turns, imageDataUrl, maxToke
       const headers = new Headers(init && init.headers);
       headers.set('api-key', apiKey);
       headers.delete('authorization');
-      return fetch(input, { ...init, headers });
+      return (extraRoom ? refuseFast : fetch)(input, { ...init, headers });
     };
     client = new OpenAI({ baseURL: url, apiKey, fetch: azureFetch });
   }
@@ -908,7 +923,7 @@ const OPENAI_COMPLETION_TOKENS_MODEL_RE = /^(?:o[134](?:[-.]|$)|gpt-[5-9](?:[-.]
 const NON_THINKING_VARIANT_RE = /(?:^|[-_.])(?:chat|non-?thinking)(?:[-_.]|$)/i;
 const INSTRUCT_VARIANT_RE = /(?:^|[-_.])instruct(?:[-_.]|$)/i;
 const EXPLICIT_THINKING_TAG_RE = /(?:^|[-_.])(?:thinking|reasoner|reasoning|qwq|r1)(?:[-_.:]|$)/i;
-const THINKING_FAMILY_RE = /^(?:o[134](?:[-.]|$)|gpt-[5-9](?:[-.]|$)|gpt-oss(?:[-.]|$)|deepseek-(?:v4-pro|r1|reasoner)(?:[-.]|$)|qwen-?3(?:\.\d+)?(?:[-.:]|$)|minimax-m[1-9](?:[.-]|$)|(?:zai-)?glm-(?:4\.[5-9]|[5-9])(?:[-.]|$)|mimo-v2(?:[-.]|$)|magistral(?:[-.]|$))/i;
+const THINKING_FAMILY_RE = /^(?:o[134](?:[-.]|$)|gpt-[5-9](?:[-.]|$)|gpt-oss(?:[-.]|$)|deepseek-(?:v4-pro|r1|reasoner)(?:[-.]|$)|qwen-?3(?:\.\d+)?(?:[-.:]|$)|minimax-m[1-9](?:[.-]|$)|(?:zai-)?glm-(?:4\.[5-9]|[5-9])(?:[-.]|$)|mimo-v2(?:[-.]|$)|magistral(?:[-.]|$)|muse-spark(?:[-.]|$))/i;
 
 function bareModelId(model) {
   return String(model || '').trim().toLowerCase().replace(/^[^/]+\//, '');
@@ -920,12 +935,17 @@ function usesMaxCompletionTokens(provider, model) {
   return OPENAI_COMPLETION_TOKENS_MODEL_RE.test(bareModelId(model));
 }
 
+// Groq runs Qwen 3.8 without thinking unless reasoning_effort asks for it
+// (console.groq.com/docs/reasoning), and cue never does.
+const GROQ_QUIET_MODEL_RE = /^qwen-?3\.8/i;
+
 function isThinkingModel(provider, model) {
   if (provider === PUBLIK_PROVIDER) return true;
   if (provider === 'gemini') return true;
   if (provider === 'anthropic' || provider === 'ollama') return false;
   const bare = bareModelId(model);
   if (!bare) return false;
+  if (provider === 'groq' && GROQ_QUIET_MODEL_RE.test(bare)) return false;
   if (NON_THINKING_VARIANT_RE.test(bare)) return false;
   if (EXPLICIT_THINKING_TAG_RE.test(bare)) return true;
   if (INSTRUCT_VARIANT_RE.test(bare)) return false;
@@ -940,10 +960,17 @@ function ownKeyOutputCap(visibleTokens, { provider, model, smart, hasImage }) {
   return visibleTokens + room;
 }
 
-// "Request too large for model ... on tokens per minute (TPM): Limit 8000, Requested 9120".
-function isTokenLimitError(error) {
+// The server refused a request that the plain cap can pass. Every 429 counts:
+// the next request gets the SDK's own waits again. The others name the cap:
+// "Request too large for model ... on tokens per minute (TPM): Limit 8000, Requested 9120" (Groq, 413),
+// "You requested up to 2748 tokens, but can only afford 2100" (OpenRouter, 402),
+// "This model's maximum context length is 4096 tokens ..." (vLLM, 400; it can
+// send that outside "error", and the SDK then says "status code (no body)").
+const ROOM_REFUSED_RE = /tokens per minute|\bTPM\b|request too large|can only afford|max_(?:completion_)?tokens|context (?:length|window)|status code \(no body\)/i;
+function isRoomRefusal(error) {
   const status = error && (error.status || error.statusCode);
-  return (status === 413 || status === 429) && /tokens per minute|\bTPM\b|request too large/i.test(error.message || '');
+  if (status === 429) return true;
+  return [400, 402, 413, 422].includes(status) && ROOM_REFUSED_RE.test(error.message || '');
 }
 
 // cue sends no reasoning_effort, so every publik tier thinks at the gateway's
@@ -1081,7 +1108,7 @@ function createLLM(settings) {
           leavePictureOut();
           return true;
         }
-        if (args.maxTokens > visibleTokens && isTokenLimitError(error)) {
+        if (args.maxTokens > visibleTokens && isRoomRefusal(error)) {
           args.maxTokens = visibleTokens;
           return true;
         }
@@ -1093,13 +1120,13 @@ function createLLM(settings) {
         const hasPicture = !!args.imageDataUrl;
         const wrapped = formatProviderErrorMessage(error, provider, failedModel, { hasPicture });
         const err = wrapped instanceof Error ? wrapped : new Error(wrapped);
-        if (hasPicture && (error.unsupportedImage || isUnsupportedImageError(error))) err.unsupportedImage = true;
+        if (hasPicture && provider !== PUBLIK_PROVIDER && (error.unsupportedImage || isUnsupportedImageError(error))) err.unsupportedImage = true;
         return err;
       };
       const answer = async () => {
         for (;;) {
           try {
-            return await streamWith(provider, args, minimaxRegion);
+            return await streamWith(provider, { ...args, extraRoom: provider !== PUBLIK_PROVIDER && args.maxTokens > visibleTokens }, minimaxRegion);
           } catch (error) {
             if (!canAskAgain(error)) throw error;
           }

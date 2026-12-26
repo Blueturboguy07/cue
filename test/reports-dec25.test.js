@@ -6,13 +6,14 @@ const http = require('node:http');
 const Module = require('node:module');
 
 let base = '';
+let sdkRepeats = 0; // the SDK's own repeats (its default is 2)
 const load = Module._load;
 // The real openai SDK, pointed at the local server.
 Module._load = function (request, parent, isMain) {
   const real = load.call(this, request, parent, isMain);
   if (request !== 'openai') return real;
   return class extends real {
-    constructor(o) { super({ ...o, baseURL: base + '/v1', maxRetries: 0 }); }
+    constructor(o) { super({ ...o, baseURL: base + '/v1', maxRetries: sdkRepeats }); }
   };
 };
 const { createLLM } = require('../src/llm');
@@ -31,7 +32,7 @@ async function serve(handler, run) {
   base = `http://127.0.0.1:${server.address().port}`;
   try { return await run(bodies); } finally { server.closeAllConnections(); server.close(); }
 }
-const json = (res, status, body) => { res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(body)); };
+const json = (res, status, body, headers) => { res.writeHead(status, { 'Content-Type': 'application/json', ...headers }); res.end(JSON.stringify(body)); };
 const sse = (res, delta, finish) => {
   res.writeHead(200, { 'Content-Type': 'text/event-stream' });
   res.end(`data: ${JSON.stringify({ choices: [{ delta, finish_reason: null }] })}\n\ndata: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: finish }] })}\n\ndata: [DONE]\n\n`);
@@ -76,11 +77,11 @@ const refusesPictures = (body, res) => {
 
 test('2935ff39: a Groq text-only model answers a typed question that has a screenshot', async () => {
   // gpt-oss is known by its name; the other model only by its server's answer.
-  for (const model of ['openai/gpt-oss-120b', 'allam-2-7b']) {
+  for (const [model, requests] of [['openai/gpt-oss-120b', 1], ['new-lab/text-model', 2]]) {
     await serve(refusesPictures, async (bodies) => {
       const told = [];
       assert.equal(await ask(groq(model), true, { onPictureDropped: ({ message }) => told.push(message) }), '4');
-      assert.equal(bodies.length, 1);
+      assert.equal(bodies.length, requests);
       assert.equal(told.length, 1);
       assert.match(told[0], /answered without your screen.*qwen\/qwen3\.8-27b/);
     });
@@ -110,5 +111,67 @@ test('a thinking model on a free Groq key: when the room to think is over the li
   await serve((body, res) => json(res, 413, { error: { message: 'Request too large on tokens per minute (TPM): Limit 8000, Requested 9120' } }), async (bodies) => {
     await assert.rejects(ask(groq('openai/gpt-oss-120b')), /too large/i);
     assert.equal(bodies.length, 2);
+  });
+});
+
+test('Groq: a model that cue does not know keeps its picture, when its server takes it', async () => {
+  await serve((body, res) => sse(res, { content: '4' }, 'stop'), async (bodies) => {
+    let told = 0;
+    assert.equal(await ask(groq('meta-models/muse-spark-open'), true, { onPictureDropped: () => told++ }), '4');
+    assert.ok(Array.isArray(bodies[0].messages[1].content));
+    assert.equal(told, 0);
+  });
+});
+
+test("Groq's default model runs without thinking, so it keeps the plain cap (a free key has 8,000 tokens a minute)", async () => {
+  await serve((body, res) => sse(res, { content: '4' }, 'stop'), async (bodies) => {
+    await ask(groq('qwen/qwen3.8-27b'), true);
+    await ask(groq('qwen/qwen3.8-27b', { smart: true }), true);
+    assert.deepEqual(bodies.map((b) => b.max_tokens), [700, 1400]);
+  });
+});
+
+test('a 429 for the room to think is asked again at once, not after the waits of the SDK', async () => {
+  sdkRepeats = 2;
+  try {
+    await serve((body, res) => (body.max_tokens > 700
+      ? json(res, 429, { error: { message: 'Rate limit reached on tokens per minute (TPM): Limit 8000, Used 4500, Requested 4748. Please try again in 14s.' } }, { 'retry-after': '14' })
+      : sse(res, { content: '4' }, 'stop')), async (bodies) => {
+      const start = Date.now();
+      assert.equal(await ask(groq('openai/gpt-oss-120b')), '4');
+      assert.deepEqual(bodies.map((b) => b.max_tokens), [700 + 2048, 700]);
+      assert.ok(Date.now() - start < 5000);
+    });
+    // A limit that the plain cap meets too still gets the waits of the SDK.
+    let n = 0;
+    await serve((body, res) => (++n < 3
+      ? json(res, 429, { error: { message: 'Rate limit reached on requests per minute (RPM).' } }, { 'retry-after-ms': '20' })
+      : sse(res, { content: '4' }, 'stop')), async (bodies) => {
+      assert.equal(await ask(groq('openai/gpt-oss-120b')), '4');
+      assert.deepEqual(bodies.map((b) => b.max_tokens), [700 + 2048, 700, 700]);
+    });
+  } finally { sdkRepeats = 0; }
+});
+
+test('an own-key server that has no credit or no space for the room to think is asked with the plain cap', async () => {
+  const custom = (model) => ({ provider: 'custom', apiKeys: { custom: 'k' }, baseUrl: 'https://example.test/v1', models: { custom: { fast: model, smart: model } } });
+  const tooLong = (cap) => `This model's maximum context length is 4096 tokens. However, you requested ${cap + 2000} tokens (2000 in the messages, ${cap} in the completion).`;
+  const refusals = [
+    [402, (cap) => ({ error: { message: `This request requires more credits, or fewer max_tokens. You requested up to ${cap} tokens, but can only afford 2100.` } })],
+    [400, (cap) => ({ error: { message: tooLong(cap) } })],
+    [400, (cap) => ({ object: 'error', message: tooLong(cap), type: 'BadRequestError', code: 400 })] // vLLM, without "error"
+  ];
+  for (const [status, answer] of refusals) {
+    await serve((body, res) => (body.max_tokens > 700
+      ? json(res, status, answer(body.max_tokens))
+      : sse(res, { content: '4' }, 'stop')), async (bodies) => {
+      assert.equal(await ask(custom('deepseek/deepseek-r1')), '4');
+      assert.deepEqual(bodies.map((b) => b.max_tokens), [700 + 2048, 700]);
+    });
+  }
+  // Any other refusal is told, not asked again.
+  await serve((body, res) => json(res, 400, { error: { message: 'temperature is out of range' } }), async (bodies) => {
+    await assert.rejects(ask(custom('deepseek/deepseek-r1')), /temperature/);
+    assert.equal(bodies.length, 1);
   });
 });
