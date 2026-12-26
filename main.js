@@ -854,6 +854,7 @@ async function captionSlide(imageDataUrl, transcriptSlice) {
         turns: [{ role: 'user', text: buildSlideUser(transcriptSlice) }],
         imageDataUrl,
         maxTokens: 300,
+        needsPicture: true,
         // A caption cut at the cap is trimmed and ends with "…", never with
         // the chat answer's "(Cut off: …)" note.
         lengthCut: 'ellipsis',
@@ -1245,6 +1246,7 @@ async function runFeature(mode, userText) {
           imageDataUrl,
           onToken: (t) => { if (streamSettled) return; answerStarted = true; answerText += t; rearm(); send('llm:token', { text: t }); },
           onActivity: noteActivity,
+          onPictureDropped: () => send('status', { message: 'This Ollama model cannot see pictures, so it answered without your screen. For screen questions, pick a vision model in Settings.' }),
           signal: guard.signal,
           onResponse: settings.provider === publik.PUBLIK_PROVIDER ? (res) => publikNoteHeaders(res && res.headers) : undefined,
           // A publik-balanced answer that the safety filter stopped before any

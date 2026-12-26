@@ -77,7 +77,8 @@ const {
   LENGTH_EMPTY_MESSAGE,
   CURRENT_GEMINI_DEFAULT,
   CURRENT_ANTHROPIC_DEFAULT_FAST,
-  CURRENT_ANTHROPIC_DEFAULT_SMART
+  CURRENT_ANTHROPIC_DEFAULT_SMART,
+  modelAcceptsImages
 } = require('../src/llm');
 
 const SEED = 20261223;
@@ -286,7 +287,9 @@ test('B1: own-key thinking models get visible + 2048 (fast text) or + 4096 (smar
 
   await withLocalServer(sendProtocolOk, async ({ baseUrl, origin, requests }) => {
     for (let i = 0; i < trials.length; i++) {
-      const { provider, model, thinking, smart, hasImage, explicitMax } = trials[i];
+      const { provider, model, thinking, smart, explicitMax } = trials[i];
+      // A text-only model sends no request for a picture (test/groq-screenshot-clear-error.test.js).
+      const hasImage = trials[i].hasImage && modelAcceptsImages(provider, model);
       const visible = explicitMax !== undefined ? explicitMax : (smart ? 1400 : 700);
       const expectedHeadroom = thinking ? (smart || hasImage ? 4096 : 2048) : 0;
       const expectedLimit = visible + expectedHeadroom;
@@ -375,7 +378,7 @@ test('B2: OpenAI o1/o3/o4/gpt-5 use max_completion_tokens and never max_tokens; 
       for (let i = 0; i < cases.length; i++) {
         const { provider, model, expectCompletionField } = cases[i];
         const smart = round === 1;
-        const hasImage = rng() < 0.5;
+        const hasImage = rng() < 0.5 && modelAcceptsImages(provider, model);
         const userText = randomText(rng, `b2-${round}-${i}`);
         const before = requests.length;
 

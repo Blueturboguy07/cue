@@ -170,12 +170,12 @@ const TEXT_ONLY_MODELS = [
   {
     provider: 'groq',
     model: 'llama-3.1-8b-instant',
-    visionCandidates: ['meta-llama/llama-4-scout-17b-16e-instruct', 'meta-llama/llama-4-maverick-17b-128e-instruct']
+    visionCandidates: ['qwen/qwen3.8-27b']
   },
   {
     provider: 'groq',
     model: 'llama-3.3-70b-versatile',
-    visionCandidates: ['meta-llama/llama-4-scout-17b-16e-instruct', 'meta-llama/llama-4-maverick-17b-128e-instruct']
+    visionCandidates: ['qwen/qwen3.8-27b']
   },
   {
     provider: 'minimax',
@@ -195,6 +195,7 @@ const TEXT_ONLY_MODELS = [
 ];
 
 const VISION_MODELS = [
+  { provider: 'groq', model: 'qwen/qwen3.8-27b' },
   { provider: 'groq', model: 'meta-llama/llama-4-scout-17b-16e-instruct' },
   { provider: 'groq', model: 'meta-llama/llama-4-maverick-17b-128e-instruct' },
   { provider: 'minimax', model: 'MiniMax-M3' },

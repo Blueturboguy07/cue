@@ -267,14 +267,14 @@ const MINIMAX_BASE_URLS = {
 // part to a text-only model, and never drop the picture silently: tell the
 // user this model cannot see pictures and name a vision model that can.
 const GROQ_BASE_URL = 'https://api.groq.com/openai/v1';
-const GROQ_VISION_MODEL_RE = /llama-4-(?:scout|maverick)|(?:^|[-_/])vision(?:[-_/]|$)/i;
+const GROQ_VISION_MODEL_RE = /qwen-?3\.8|llama-4-(?:scout|maverick)|(?:^|[-_/])vision(?:[-_/]|$)/i;
 const MINIMAX_TEXT_ONLY_MODEL_RE = /^(?:minimax-m2(?:\.\d+)?|minimax-text|abab)/i;
 const OPENAI_TEXT_ONLY_MODEL_RE = /^(?:gpt-3\.5|o1-(?:mini|preview)|o3-mini|text-|babbage-|davinci-)/i;
 const CEREBRAS_TEXT_ONLY_MODEL_RE = /^(?:llama-?3\.[13]|gpt-oss|deepseek-r1|qwen-3-(?:32b|235b))/i;
 const DEEPSEEK_TEXT_ONLY_MODEL_RE = /^deepseek-(?:v2|v3|r1|coder)(?:[-.]|$)/i;
 
 const VISION_MODEL_SUGGESTIONS = {
-  groq: 'meta-llama/llama-4-scout-17b-16e-instruct or meta-llama/llama-4-maverick-17b-128e-instruct',
+  groq: 'qwen/qwen3.8-27b',
   minimax: 'MiniMax-M3',
   openai: 'gpt-4o-mini or gpt-4o',
   azure: 'gpt-4o-mini or gpt-4o',
@@ -789,7 +789,7 @@ async function streamGemini({ apiKey, model, system, turns, imageDataUrl, maxTok
   return settleAnswer(answer.finish(stop, { cutShort: !!(signal && signal.aborted) }), onToken, lengthCut);
 }
 
-async function streamOllama({ apiKey, model, system, turns, imageDataUrl, maxTokens, onToken, onActivity, signal }) {
+async function streamOllama({ apiKey, model, system, turns, imageDataUrl, maxTokens, onToken, onActivity, onPictureDropped, needsPicture, signal }) {
   const baseUrl = apiKey || 'http://localhost:11434';
   const url = `${baseUrl.replace(/\/$/, '')}/api/chat`;
 
@@ -829,6 +829,9 @@ async function streamOllama({ apiKey, model, system, turns, imageDataUrl, maxTok
     let detail = '';
     try { detail = await response.text(); } catch (_) { /* body unreadable */ }
     if (/multimodal|image|vision/i.test(detail)) {
+      // A slide caption without the slide would be invented: stop instead.
+      if (needsPicture) throw unsupportedImageError('ollama', model);
+      if (typeof onPictureDropped === 'function') onPictureDropped();
       response = await post(messages.map(({ images, ...rest }) => rest));
     } else {
       throw new Error(`Ollama API error: ${response.status} ${response.statusText}${detail ? ` - ${detail.slice(0, 300)}` : ''}`);
@@ -1063,7 +1066,7 @@ function createLLM(settings) {
         const hasPicture = !!args.imageDataUrl;
         const wrapped = formatProviderErrorMessage(error, provider, failedModel, { hasPicture });
         const err = wrapped instanceof Error ? wrapped : new Error(wrapped);
-        if (hasPicture && isUnsupportedImageError(error)) err.unsupportedImage = true;
+        if (hasPicture && (error.unsupportedImage || isUnsupportedImageError(error))) err.unsupportedImage = true;
         return err;
       };
       try {
