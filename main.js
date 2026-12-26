@@ -854,6 +854,7 @@ async function captionSlide(imageDataUrl, transcriptSlice) {
         turns: [{ role: 'user', text: buildSlideUser(transcriptSlice) }],
         imageDataUrl,
         maxTokens: 300,
+        needsPicture: true,
         // A caption cut at the cap is trimmed and ends with "…", never with
         // the chat answer's "(Cut off: …)" note.
         lengthCut: 'ellipsis',
@@ -910,7 +911,7 @@ async function pollSlides() {
     recordEvent({ level: 'info', event: 'slide_captured', msg: 'slide ' + slideStore.count() + ' captioned' });
   } catch (e) {
     const msg = (e && e.message) || String(e);
-    if (/429|quota|401|403|model_not_found/i.test(msg)) {
+    if ((e && e.unsupportedImage) || /429|quota|401|403|model_not_found/i.test(msg)) {
       slideDisabled = true;
       send('status', { message: 'Slide captions paused: ' + msg });
     } else {
@@ -1245,6 +1246,10 @@ async function runFeature(mode, userText) {
           imageDataUrl,
           onToken: (t) => { if (streamSettled) return; answerStarted = true; answerText += t; rearm(); send('llm:token', { text: t }); },
           onActivity: noteActivity,
+          // "Solve what's on screen" is nothing without the picture, and so is
+          // Assist before anything was heard: an answer would be invented.
+          needsPicture: mode === 'leetcode' || (mode === 'assist' && transcript.length === 0),
+          onPictureDropped: ({ message }) => send('status', { message }),
           signal: guard.signal,
           onResponse: settings.provider === publik.PUBLIK_PROVIDER ? (res) => publikNoteHeaders(res && res.headers) : undefined,
           // A publik-balanced answer that the safety filter stopped before any

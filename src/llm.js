@@ -28,13 +28,18 @@ const GEMINI_TRANSCRIBE_LIVE_MODEL = 'gemini-3.5-transcribe-live';
 // live-verified with a real request before shipping this default.
 const CURRENT_ANTHROPIC_DEFAULT_FAST = 'claude-haiku-4-5-20251001';
 const CURRENT_ANTHROPIC_DEFAULT_SMART = 'claude-sonnet-4-5-20250929';
+// Groq shut down cue's two old defaults on 2026-08-16 for free and developer
+// keys (console.groq.com/docs/deprecations). qwen/qwen3.8-27b is open to free
+// keys and reads pictures: cue sends the screen with every typed question.
+const DEAD_GROQ_MODEL_RE = /^(?:llama-3\.1-8b-instant|llama-3\.3-70b-versatile)$/i;
+const CURRENT_GROQ_DEFAULT = 'qwen/qwen3.8-27b';
 const DEFAULT_MODELS = {
   cerebras: 'qwen-3.8-27b',
   openai: 'gpt-4o-mini',
   anthropic: CURRENT_ANTHROPIC_DEFAULT_FAST,
   gemini: CURRENT_GEMINI_DEFAULT,
   ollama: 'llama3.2',
-  groq: 'llama-3.1-8b-instant',
+  groq: CURRENT_GROQ_DEFAULT,
   minimax: 'MiniMax-M2.7',
   // deepseek-chat/deepseek-reasoner were retired 2026-07-24 and now 404; the
   // replacement aliases are deepseek-flash (non-thinking) and deepseek-v4-pro
@@ -203,7 +208,9 @@ function describePublikError(error, model) {
   return described ? publikError(described.message, described.action) : null;
 }
 
-function formatProviderErrorMessage(error, provider, model) {
+// hasPicture: false when the request carried no picture, so that no answer from
+// the server is ever explained by one.
+function formatProviderErrorMessage(error, provider, model, { hasPicture = true } = {}) {
   // An empty or cut answer already carries its plain sentence (settleAnswer).
   if (error && error.emptyAnswer) return error;
   const label = normalizeProviderName(provider);
@@ -240,6 +247,10 @@ function formatProviderErrorMessage(error, provider, model) {
     return `${label} model${modelHint} is unavailable (404) — it may have been renamed, retired by the provider, or misspelled. Open Settings and pick a current model for ${label} (or clear the field to use cue's default), then try again.`;
   }
 
+  if (hasPicture && isUnsupportedImageError(error)) {
+    return unsupportedImageMessage(provider, model);
+  }
+
   return rawMessage || 'Unknown LLM error.';
 }
 
@@ -254,6 +265,86 @@ const MINIMAX_BASE_URLS = {
   global_en: 'https://api.minimax.io/v1',
   cn_zh: 'https://api.minimaxi.com/v1'
 };
+
+// Text-only models reject multipart [{type:'text'},{type:'image_url'}] arrays
+// (Groq answers HTTP 400 "messages[1].content must be a string"). cue sends the
+// screen with every typed question, so such a model failed on every question.
+// Never send it a picture: ask without the picture, and tell the person which
+// model can see one. Only a request that is nothing without its picture
+// (needsPicture) stops with unsupportedImageError.
+const GROQ_BASE_URL = 'https://api.groq.com/openai/v1';
+const GROQ_VISION_MODEL_RE = /qwen-?3\.8|llama-4-(?:scout|maverick)|(?:^|[-_/])vision(?:[-_/]|$)/i;
+const MINIMAX_TEXT_ONLY_MODEL_RE = /^(?:minimax-m2(?:\.\d+)?|minimax-text|abab)/i;
+const OPENAI_TEXT_ONLY_MODEL_RE = /^(?:gpt-3\.5|o1-(?:mini|preview)|o3-mini|text-|babbage-|davinci-)/i;
+const CEREBRAS_TEXT_ONLY_MODEL_RE = /^(?:llama-?3\.[13]|gpt-oss|deepseek-r1|qwen-3-(?:32b|235b))/i;
+const DEEPSEEK_TEXT_ONLY_MODEL_RE = /^deepseek-(?:v2|v3|r1|coder)(?:[-.]|$)/i;
+
+const VISION_MODEL_SUGGESTIONS = {
+  groq: CURRENT_GROQ_DEFAULT,
+  minimax: 'MiniMax-M3',
+  openai: 'gpt-4o-mini or gpt-4o',
+  azure: 'gpt-4o-mini or gpt-4o',
+  cerebras: 'qwen-3.8-27b or llama-3.2-11b-vision-instruct',
+  deepseek: 'deepseek-flash or deepseek-v4-pro'
+};
+
+function groqAcceptsImages(model) {
+  return GROQ_VISION_MODEL_RE.test(String(model || '').trim());
+}
+
+function modelAcceptsImages(provider, model) {
+  const m = String(model || '').trim();
+  if (!m) return true;
+  if (provider === 'groq') return groqAcceptsImages(m);
+  if (provider === 'minimax') return !MINIMAX_TEXT_ONLY_MODEL_RE.test(m);
+  if (provider === 'openai' || provider === 'azure') return !OPENAI_TEXT_ONLY_MODEL_RE.test(m);
+  if (provider === 'cerebras') return !CEREBRAS_TEXT_ONLY_MODEL_RE.test(m);
+  if (provider === 'deepseek') return !DEEPSEEK_TEXT_ONLY_MODEL_RE.test(m);
+  return true;
+}
+
+function unsupportedImageMessage(provider, model) {
+  const label = normalizeProviderName(provider);
+  const modelHint = model ? ` "${model}"` : '';
+  const suggestion = VISION_MODEL_SUGGESTIONS[provider];
+  if (suggestion) {
+    return `${label} model${modelHint} cannot see pictures or screenshots. Open Settings and switch to a vision model such as ${suggestion}, or choose a provider that supports images.`;
+  }
+  return `${label} model${modelHint} cannot see pictures or screenshots. Open Settings and switch to a vision-capable model or provider.`;
+}
+
+// What the person reads when the answer came without the picture.
+function pictureLeftOutMessage(provider, model) {
+  const label = normalizeProviderName(provider);
+  const modelHint = model ? ` "${model}"` : '';
+  const other = VISION_MODEL_SUGGESTIONS[provider] || 'a model that can see pictures';
+  return `${label} model${modelHint} cannot see pictures, so it answered without your screen. For questions about the screen, switch to ${other} in Settings.`;
+}
+
+// Added to the instructions of a question whose picture was left out.
+const NO_PICTURE_RULE = '\n\nYou have no picture of the screen this time. If the question needs the screen, say that you cannot see it. Never guess what is on it.';
+
+function unsupportedImageError(provider, model) {
+  const err = new Error(unsupportedImageMessage(provider, model));
+  err.unsupportedImage = true;
+  return err;
+}
+
+// A text-only model refuses a picture in one of two ways. Either it wants
+// content as one string, and each server words that differently: "'messages.1.content' :
+// value must be a string" (Groq), "messages[1].content must be a string",
+// "'messages[1].content': expected a string, got an array instead." (OpenAI).
+// "got null" is an empty message, not a picture.
+const CONTENT_MUST_BE_STRING_RE = /\bcontent['"`]?\s*:?\s*(?:value\s+)?(?:must be|should be|expected)\s+a\s+(?:valid\s+)?string(?!,?\s+(?:but\s+)?got\s+null)/i;
+// Or it says that it takes no pictures. An unsupported image format is another problem.
+const NO_IMAGE_SUPPORT_RE = /does not support (?:image|images|vision|multimodal)\b(?!\s+format)|\b(?:images?|image_urls?|vision|multimodal)(?:\s+(?:inputs?|content|data|requests?|urls?))?\s+(?:(?:is|are)\s+)?not supported|missing data required for image input/i;
+
+function isUnsupportedImageError(error) {
+  const status = error && (error.status || error.statusCode || error.response?.status);
+  if (status && status !== 400 && status !== 422) return false;
+  const rawMessage = (error && (error.message || String(error))) || '';
+  return CONTENT_MUST_BE_STRING_RE.test(rawMessage) || NO_IMAGE_SUPPORT_RE.test(rawMessage);
+}
 
 function stripDataUrl(dataUrl) {
   const m = /^data:(.+?);base64,(.*)$/s.exec(dataUrl || '');
@@ -531,7 +622,7 @@ function doneWatcher() {
   return { seen, fetch: watchedFetch };
 }
 
-async function streamOpenAI({ apiKey, baseURL, model, system, turns, imageDataUrl, maxTokens, onToken, onActivity, onResponse, lengthCut, signal, watchDone }) {
+async function streamOpenAI({ apiKey, baseURL, model, system, turns, imageDataUrl, maxTokens, useMaxCompletionTokens, onToken, onActivity, onResponse, lengthCut, signal, watchDone }) {
   const OpenAI = require('openai');
   const watcher = watchDone ? doneWatcher() : null;
   const client = new OpenAI({ apiKey, ...(baseURL ? { baseURL } : {}), ...(watcher ? { fetch: watcher.fetch } : {}) });
@@ -551,7 +642,8 @@ async function streamOpenAI({ apiKey, baseURL, model, system, turns, imageDataUr
   });
   // signal: when cue stops waiting (watchdog, caption timer), the request is
   // cancelled too, so the provider stops generating and billing it.
-  const pending = client.chat.completions.create({ model, messages, stream: true, max_tokens: maxTokens }, requestOptions(signal));
+  const tokenCap = useMaxCompletionTokens ? { max_completion_tokens: maxTokens } : { max_tokens: maxTokens };
+  const pending = client.chat.completions.create({ model, messages, stream: true, ...tokenCap }, requestOptions(signal));
   let stream;
   if (typeof onResponse === 'function' && pending && typeof pending.withResponse === 'function') {
     // The gateway stamps x-publik-* headers at admission; hand the raw
@@ -712,7 +804,7 @@ async function streamGemini({ apiKey, model, system, turns, imageDataUrl, maxTok
   return settleAnswer(answer.finish(stop, { cutShort: !!(signal && signal.aborted) }), onToken, lengthCut);
 }
 
-async function streamOllama({ apiKey, model, system, turns, imageDataUrl, maxTokens, onToken, signal }) {
+async function streamOllama({ apiKey, model, system, turns, imageDataUrl, maxTokens, onToken, onActivity, signal }) {
   const baseUrl = apiKey || 'http://localhost:11434';
   const url = `${baseUrl.replace(/\/$/, '')}/api/chat`;
 
@@ -744,12 +836,26 @@ async function streamOllama({ apiKey, model, system, turns, imageDataUrl, maxTok
   }
 
   if (!response.ok) {
-    throw new Error(`Ollama API error: ${response.status} ${response.statusText}`);
+    let detail = '';
+    try { detail = await response.text(); } catch (_) { /* body unreadable */ }
+    // A text-only model (qwen3:0.6b, llama3, ...) answers 400 "does not support
+    // multimodal requests" when the screenshot is attached.
+    if (response.status === 400 && messages.some((m) => m.images) && /multimodal|image|vision/i.test(detail)) throw unsupportedImageError('ollama', model);
+    throw new Error(`Ollama API error: ${response.status} ${response.statusText}${detail ? ` - ${detail.slice(0, 300)}` : ''}`);
   }
 
   const decoder = new TextDecoder();
   let full = '';
   let buffer = '';
+  const handleOllamaData = (data) => {
+    if (data && data.message && data.message.content) {
+      if (typeof onActivity === 'function') { try { onActivity('text'); } catch {} }
+      full += data.message.content;
+      onToken(data.message.content);
+    } else if (data && data.message && data.message.thinking) {
+      if (typeof onActivity === 'function') { try { onActivity('thinking'); } catch {} }
+    }
+  };
   for await (const chunk of response.body) {
     buffer += decoder.decode(chunk, { stream: true });
     const lines = buffer.split('\n');
@@ -757,11 +863,7 @@ async function streamOllama({ apiKey, model, system, turns, imageDataUrl, maxTok
     for (const line of lines) {
       if (!line.trim()) continue;
       try {
-        const data = JSON.parse(line);
-        if (data.message && data.message.content) {
-          full += data.message.content;
-          onToken(data.message.content);
-        }
+        handleOllamaData(JSON.parse(line));
       } catch (e) {
         // ignore
       }
@@ -769,11 +871,7 @@ async function streamOllama({ apiKey, model, system, turns, imageDataUrl, maxTok
   }
   if (buffer.trim()) {
     try {
-      const data = JSON.parse(buffer);
-      if (data.message && data.message.content) {
-        full += data.message.content;
-        onToken(data.message.content);
-      }
+      handleOllamaData(JSON.parse(buffer));
     } catch (e) { }
   }
   return full;
@@ -793,6 +891,59 @@ const PUBLIK_THINKING_HEADROOM = { fast: 2048, smart: 4096 };
 function publikOutputCap(visibleTokens, model) {
   const room = model === publik.DEFAULT_MODELS.fast ? PUBLIK_THINKING_HEADROOM.fast : PUBLIK_THINKING_HEADROOM.smart;
   return visibleTokens + room;
+}
+
+// Own-key reasoning models count thinking tokens inside the output cap too:
+// - openai / azure: o1, o3, o4, gpt-5+ count hidden reasoning tokens inside
+//   max_completion_tokens (and OpenAI rejects legacy max_tokens on them).
+// - deepseek, groq, cerebras, minimax, custom: thinking models count reasoning
+//   and visible tokens together inside max_tokens.
+// - anthropic: thinking is off by default when no thinking object is sent, so
+//   cue's Anthropic calls spend 0 thinking tokens and keep the visible cap.
+// - gemini: already handled by geminiGenerationConfig (maxOutputTokens).
+// - ollama: streamOllama omits num_predict, so cue does not cap local reasoning.
+// Ordinary non-thinking models keep their exact visible cap so short answers
+// do not become longer or cost more.
+const OPENAI_COMPLETION_TOKENS_MODEL_RE = /^(?:o[134](?:[-.]|$)|gpt-[5-9](?:[-.]|$))/i;
+const NON_THINKING_VARIANT_RE = /(?:^|[-_.])(?:chat|non-?thinking)(?:[-_.]|$)/i;
+const INSTRUCT_VARIANT_RE = /(?:^|[-_.])instruct(?:[-_.]|$)/i;
+const EXPLICIT_THINKING_TAG_RE = /(?:^|[-_.])(?:thinking|reasoner|reasoning|qwq|r1)(?:[-_.:]|$)/i;
+const THINKING_FAMILY_RE = /^(?:o[134](?:[-.]|$)|gpt-[5-9](?:[-.]|$)|gpt-oss(?:[-.]|$)|deepseek-(?:v4-pro|r1|reasoner)(?:[-.]|$)|qwen-?3(?:\.\d+)?(?:[-.:]|$)|minimax-m[1-9](?:[.-]|$)|(?:zai-)?glm-(?:4\.[5-9]|[5-9])(?:[-.]|$)|mimo-v2(?:[-.]|$)|magistral(?:[-.]|$))/i;
+
+function bareModelId(model) {
+  return String(model || '').trim().toLowerCase().replace(/^[^/]+\//, '');
+}
+
+function usesMaxCompletionTokens(provider, model) {
+  if (provider === 'azure') return true;
+  if (provider !== 'openai') return false;
+  return OPENAI_COMPLETION_TOKENS_MODEL_RE.test(bareModelId(model));
+}
+
+function isThinkingModel(provider, model) {
+  if (provider === PUBLIK_PROVIDER) return true;
+  if (provider === 'gemini') return true;
+  if (provider === 'anthropic' || provider === 'ollama') return false;
+  const bare = bareModelId(model);
+  if (!bare) return false;
+  if (NON_THINKING_VARIANT_RE.test(bare)) return false;
+  if (EXPLICIT_THINKING_TAG_RE.test(bare)) return true;
+  if (INSTRUCT_VARIANT_RE.test(bare)) return false;
+  return THINKING_FAMILY_RE.test(bare);
+}
+
+// A free Groq key has 8,000 tokens a minute on every thinking model
+// (console.groq.com/docs/rate-limits): there the smaller room is used always.
+function ownKeyOutputCap(visibleTokens, { provider, model, smart, hasImage }) {
+  if (!isThinkingModel(provider, model)) return visibleTokens;
+  const room = (smart || hasImage) && provider !== 'groq' ? PUBLIK_THINKING_HEADROOM.smart : PUBLIK_THINKING_HEADROOM.fast;
+  return visibleTokens + room;
+}
+
+// "Request too large for model ... on tokens per minute (TPM): Limit 8000, Requested 9120".
+function isTokenLimitError(error) {
+  const status = error && (error.status || error.statusCode);
+  return (status === 413 || status === 429) && /tokens per minute|\bTPM\b|request too large/i.test(error.message || '');
 }
 
 // cue sends no reasoning_effort, so every publik tier thinks at the gateway's
@@ -836,6 +987,7 @@ function createLLM(settings) {
   if (provider === 'deepseek' && DEAD_DEEPSEEK_MODEL_RE.test(model || '')) {
     model = /reasoner/i.test(model) ? CURRENT_DEEPSEEK_SMART_DEFAULT : CURRENT_DEEPSEEK_FAST_DEFAULT;
   }
+  if (provider === 'groq' && DEAD_GROQ_MODEL_RE.test(model || '')) model = CURRENT_GROQ_DEFAULT;
   if (!model) model = DEFAULT_MODELS[provider] || '';
   const minimaxRegion = settings.minimaxRegion || 'global_en';
   const endpoint = settings.azureEndpoint || '';
@@ -896,21 +1048,65 @@ function createLLM(settings) {
       // default cap; it must never reach the request as NaN.
       if (!(Number.isFinite(args.maxTokens) && args.maxTokens > 0)) args.maxTokens = maxTokens;
       const visibleTokens = args.maxTokens;
-      if (provider === PUBLIK_PROVIDER) {
-        args.maxTokens = publikOutputCap(visibleTokens, useModel);
-        args.watchDone = true;
-      } else {
-        // Own keys: the request carries no publik-only fields.
-        delete args.watchDone;
+      const setCap = () => {
+        if (provider === PUBLIK_PROVIDER) args.maxTokens = publikOutputCap(visibleTokens, useModel);
+        else if (provider !== 'gemini') {
+          args.maxTokens = ownKeyOutputCap(visibleTokens, { provider, model: useModel, smart: !!settings.smart, hasImage: !!args.imageDataUrl });
+        }
+      };
+      // Own keys: the request carries no publik-only fields.
+      if (provider === PUBLIK_PROVIDER) args.watchDone = true;
+      else delete args.watchDone;
+      if (provider === 'openai' && usesMaxCompletionTokens(provider, useModel)) args.useMaxCompletionTokens = true;
+      const leavePictureOut = () => {
+        args.imageDataUrl = null;
+        args.system = (args.system || '') + NO_PICTURE_RULE;
+        if (typeof args.onPictureDropped === 'function') {
+          try { args.onPictureDropped({ message: pictureLeftOutMessage(provider, useModel) }); } catch { /* a notice must never break the answer */ }
+        }
+      };
+      if (args.imageDataUrl && !modelAcceptsImages(provider, useModel)) {
+        if (args.needsPicture) throw unsupportedImageError(provider, useModel);
+        leavePictureOut();
       }
+      setCap();
+      let wrote = false;
+      const { onToken } = args;
+      args.onToken = (t) => { wrote = true; if (typeof onToken === 'function') onToken(t); };
+      // An own-key server that refused the request before any text gets it once
+      // more without the part that it named: the picture, or the room to think.
+      const canAskAgain = (error) => {
+        if (provider === PUBLIK_PROVIDER || wrote || (args.signal && args.signal.aborted)) return false;
+        if (args.imageDataUrl && !args.needsPicture && ((error && error.unsupportedImage) || isUnsupportedImageError(error))) {
+          leavePictureOut();
+          return true;
+        }
+        if (args.maxTokens > visibleTokens && isTokenLimitError(error)) {
+          args.maxTokens = visibleTokens;
+          return true;
+        }
+        return false;
+      };
       // publik branches return an Error carrying `.action`; the string
       // branches keep working unchanged.
       const wrap = (error, failedModel) => {
-        const wrapped = formatProviderErrorMessage(error, provider, failedModel);
-        return wrapped instanceof Error ? wrapped : new Error(wrapped);
+        const hasPicture = !!args.imageDataUrl;
+        const wrapped = formatProviderErrorMessage(error, provider, failedModel, { hasPicture });
+        const err = wrapped instanceof Error ? wrapped : new Error(wrapped);
+        if (hasPicture && (error.unsupportedImage || isUnsupportedImageError(error))) err.unsupportedImage = true;
+        return err;
+      };
+      const answer = async () => {
+        for (;;) {
+          try {
+            return await streamWith(provider, args, minimaxRegion);
+          } catch (error) {
+            if (!canAskAgain(error)) throw error;
+          }
+        }
       };
       try {
-        return await streamWith(provider, args, minimaxRegion);
+        return await answer();
       } catch (error) {
         const retryModel = provider === PUBLIK_PROVIDER ? publikRefusalRetryModel(error, useModel, settings, !!args.imageDataUrl) : '';
         if (!retryModel || (args.signal && args.signal.aborted)) throw wrap(error, useModel);
@@ -937,7 +1133,7 @@ function streamWith(provider, args, minimaxRegion) {
   if (provider === CUSTOM_PROVIDER) return streamOpenAI(args);
   if (provider === PUBLIK_PROVIDER) return streamOpenAI(args);
   if (provider === 'ollama') return streamOllama(args);
-  if (provider === 'groq') return streamOpenAI({ ...args, baseURL: 'https://api.groq.com/openai/v1' });
+  if (provider === 'groq') return streamOpenAI({ ...args, baseURL: GROQ_BASE_URL });
   if (provider === 'cerebras') return streamOpenAI({ ...args, baseURL: CEREBRAS_BASE_URL });
   if (provider === 'minimax') return streamOpenAI({ ...args, baseURL: MINIMAX_BASE_URLS[minimaxRegion] || MINIMAX_BASE_URLS.global_en });
   if (provider === 'deepseek') return streamOpenAI({ ...args, baseURL: DEEPSEEK_BASE_URL });
@@ -973,8 +1169,16 @@ module.exports = {
   normalizeProviderName,
   isQuotaError,
   isNotFoundError,
+  isUnsupportedImageError,
+  groqAcceptsImages,
+  modelAcceptsImages,
+  unsupportedImageMessage,
+  pictureLeftOutMessage,
   geminiGenerationConfig,
   publikOutputCap,
+  ownKeyOutputCap,
+  isThinkingModel,
+  usesMaxCompletionTokens,
   PUBLIK_THINKING_HEADROOM,
   LENGTH_EMPTY_MESSAGE,
   EMPTY_ANSWER_MESSAGE,
