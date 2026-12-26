@@ -109,7 +109,7 @@ It does every step, in this order, and stops before publishing when any check fa
    `Developer ID Application: Mann Bellani (R5R3ZS54LV)` (every nested Mach-O file first, `whisper-server`
    included, then the bundles, then the app; hardened runtime, secure timestamp,
    `build-resources/entitlements.mac.plist`), notarizes it (`xcrun notarytool submit --keychain-profile
-   publik --wait`), staples it, checks it, and zips it (`ditto -c -k --sequesterRsrc --keepParent`):
+   publik-asc --wait`), staples it, checks it, and zips it (`ditto -c -k --sequesterRsrc --keepParent`):
    `cue-X.Y.Z-mac-universal.zip`. cue ships zips only (Squirrel.Mac installs from the zip), no dmg.
 5. Uploads `cue-win-x64.exe`, the two AppImages and `SHA256SUMS.txt` to the draft.
 6. The feed: `scripts/publik-update-feed.cjs release --force` with the update key from the keychain (service
