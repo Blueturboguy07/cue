@@ -1246,7 +1246,10 @@ async function runFeature(mode, userText) {
           imageDataUrl,
           onToken: (t) => { if (streamSettled) return; answerStarted = true; answerText += t; rearm(); send('llm:token', { text: t }); },
           onActivity: noteActivity,
-          onPictureDropped: () => send('status', { message: 'This Ollama model cannot see pictures, so it answered without your screen. For screen questions, pick a vision model in Settings.' }),
+          // "Solve what's on screen" is nothing without the picture, and so is
+          // Assist before anything was heard: an answer would be invented.
+          needsPicture: mode === 'leetcode' || (mode === 'assist' && transcript.length === 0),
+          onPictureDropped: ({ message }) => send('status', { message }),
           signal: guard.signal,
           onResponse: settings.provider === publik.PUBLIK_PROVIDER ? (res) => publikNoteHeaders(res && res.headers) : undefined,
           // A publik-balanced answer that the safety filter stopped before any

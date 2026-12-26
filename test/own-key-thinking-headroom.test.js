@@ -237,6 +237,7 @@ const THINKING_MODELS = [
   { provider: 'groq', model: 'deepseek-r1-distill-llama-70b' },
   { provider: 'groq', model: 'qwen-qwq-32b' },
   { provider: 'groq', model: 'qwen/qwen3-32b' },
+  { provider: 'groq', model: 'openai/gpt-oss-120b' },
   { provider: 'minimax', model: 'MiniMax-M2.7' },
   { provider: 'minimax', model: 'MiniMax-M3' },
   { provider: 'cerebras', model: 'qwen-3.8-27b' },
@@ -249,8 +250,7 @@ const NON_THINKING_MODELS = [
   { provider: 'openai', model: 'gpt-4o-mini' },
   { provider: 'openai', model: 'gpt-4.1' },
   { provider: 'openai', model: 'gpt-3.5-turbo' },
-  { provider: 'groq', model: 'llama-3.1-8b-instant' },
-  { provider: 'groq', model: 'llama-3.3-70b-versatile' },
+  { provider: 'groq', model: 'moonshotai/kimi-k2-instruct-0905' },
   { provider: 'groq', model: 'meta-llama/llama-4-scout-17b-16e-instruct' },
   { provider: 'deepseek', model: 'deepseek-flash' },
   { provider: 'custom', model: 'llama-3.3-70b-instruct' },
@@ -259,7 +259,7 @@ const NON_THINKING_MODELS = [
 
 // ---- B1: own-key thinking headroom vs exact visible limit -------------------
 
-test('B1: own-key thinking models get visible + 2048 (fast text) or + 4096 (smart or image); others get exact visible limit (seeded generator)', async () => {
+test('B1: own-key thinking models get visible + 2048 (fast text, or Groq) or + 4096 (smart or image); others get exact visible limit (seeded generator)', async () => {
   const rng = makeRng(SEED + 101);
   const allSpecs = [
     ...THINKING_MODELS.map((s) => ({ ...s, thinking: true })),
@@ -291,7 +291,8 @@ test('B1: own-key thinking models get visible + 2048 (fast text) or + 4096 (smar
       // A text-only model sends no request for a picture (test/groq-screenshot-clear-error.test.js).
       const hasImage = trials[i].hasImage && modelAcceptsImages(provider, model);
       const visible = explicitMax !== undefined ? explicitMax : (smart ? 1400 : 700);
-      const expectedHeadroom = thinking ? (smart || hasImage ? 4096 : 2048) : 0;
+      // A free Groq key has 8,000 tokens a minute: always the smaller room.
+      const expectedHeadroom = thinking ? ((smart || hasImage) && provider !== 'groq' ? 4096 : 2048) : 0;
       const expectedLimit = visible + expectedHeadroom;
 
       const userText = randomText(rng, `b1-${i}`);
@@ -326,9 +327,9 @@ test('B1: exported isThinkingModel and ownKeyOutputCap match rule B1', () => {
   for (const { provider, model } of THINKING_MODELS) {
     assert.equal(isThinkingModel(provider, model), true, `isThinkingModel(${provider}, ${model}) must be true`);
     assert.equal(ownKeyOutputCap(700, { provider, model, smart: false, hasImage: false }), 700 + 2048);
-    assert.equal(ownKeyOutputCap(700, { provider, model, smart: false, hasImage: true }), 700 + 4096);
-    assert.equal(ownKeyOutputCap(1400, { provider, model, smart: true, hasImage: false }), 1400 + 4096);
-    assert.equal(ownKeyOutputCap(1400, { provider, model, smart: true, hasImage: true }), 1400 + 4096);
+    assert.equal(ownKeyOutputCap(700, { provider, model, smart: false, hasImage: true }), 700 + (provider === 'groq' ? 2048 : 4096));
+    assert.equal(ownKeyOutputCap(1400, { provider, model, smart: true, hasImage: false }), 1400 + (provider === 'groq' ? 2048 : 4096));
+    assert.equal(ownKeyOutputCap(1400, { provider, model, smart: true, hasImage: true }), 1400 + (provider === 'groq' ? 2048 : 4096));
   }
   for (const { provider, model } of NON_THINKING_MODELS) {
     assert.equal(isThinkingModel(provider, model), false, `isThinkingModel(${provider}, ${model}) must be false`);
@@ -351,7 +352,7 @@ test('B2: OpenAI o1/o3/o4/gpt-5 use max_completion_tokens and never max_tokens; 
     'gpt-4o', 'gpt-4o-mini', 'gpt-4.1', 'gpt-3.5-turbo'
   ];
   const otherProviderCases = [
-    { provider: 'groq', model: 'llama-3.3-70b-versatile' },
+    { provider: 'groq', model: 'moonshotai/kimi-k2-instruct-0905' },
     { provider: 'groq', model: 'deepseek-r1-distill-llama-70b' },
     { provider: 'deepseek', model: 'deepseek-v4-pro' },
     { provider: 'deepseek', model: 'deepseek-flash' },
@@ -555,7 +556,7 @@ test('B5: no reasoning_effort field is ever sent on any own-key request', async 
     { provider: 'openai', model: 'gpt-5', smart: true },
     { provider: 'openai', model: 'gpt-4o', smart: false },
     { provider: 'groq', model: 'deepseek-r1-distill-llama-70b', smart: true },
-    { provider: 'groq', model: 'llama-3.3-70b-versatile', smart: false },
+    { provider: 'groq', model: 'moonshotai/kimi-k2-instruct-0905', smart: false },
     { provider: 'deepseek', model: 'deepseek-v4-pro', smart: true },
     { provider: 'minimax', model: 'MiniMax-M3', smart: true },
     { provider: 'cerebras', model: 'qwen-3.8-27b', smart: false },

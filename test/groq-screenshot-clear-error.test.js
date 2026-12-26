@@ -169,12 +169,12 @@ function makeSettings(provider, model, { smart = false, baseUrl = '' } = {}) {
 const TEXT_ONLY_MODELS = [
   {
     provider: 'groq',
-    model: 'llama-3.1-8b-instant',
+    model: 'openai/gpt-oss-20b',
     visionCandidates: ['qwen/qwen3.8-27b']
   },
   {
     provider: 'groq',
-    model: 'llama-3.3-70b-versatile',
+    model: 'openai/gpt-oss-120b',
     visionCandidates: ['qwen/qwen3.8-27b']
   },
   {
@@ -203,56 +203,58 @@ const VISION_MODELS = [
   { provider: 'openai', model: 'gpt-4o-mini' }
 ];
 
-// ---- A1: text-only models with a picture -> 0 requests, clear error ---------
+// ---- A1: text-only models with a picture ------------------------------------
 
-test('A1: every text-only model rejects image questions before sending any request (seeded generator)', async () => {
+test('A1: a request that needs its picture stops before any request, with the clear error (seeded generator)', async () => {
   const rng = makeRng(SEED + 1);
-  // Guarantee every text-only model is exercised at least 5 times with varied inputs.
-  const cases = [];
-  for (const spec of TEXT_ONLY_MODELS) {
-    for (let i = 0; i < 5; i++) cases.push(spec);
-  }
-  for (let i = 0; i < 15; i++) cases.push(pick(rng, TEXT_ONLY_MODELS));
-
   await withLocalServer(sendOkSse, async ({ requests }) => {
-    for (let i = 0; i < cases.length; i++) {
-      const { provider, model, visionCandidates } = cases[i];
-      const smart = rng() < 0.5;
-      const system = rng() < 0.5 ? 'Be concise.' : '';
-      const userText = randomText(rng, `a1-${i}`);
-      const turns = randomTurns(rng, userText);
-      const imageDataUrl = randomImageDataUrl(rng);
-      const beforeCount = requests.length;
-
-      const llm = createLLM(makeSettings(provider, model, { smart }));
-      assert.equal(llm.ready, true, `${provider}/${model} should be ready`);
-
-      let caught = null;
-      try {
-        await llm.stream({ system, turns, imageDataUrl, onToken: () => {} });
-      } catch (err) {
-        caught = err;
-      }
-
-      assert.equal(requests.length, beforeCount, `A1 violated: ${provider}/${model} sent a request with an image`);
-      assert.ok(caught instanceof Error, `A1 violated: ${provider}/${model} did not throw`);
-      assert.equal(caught.unsupportedImage, true, `A1 violated: ${provider}/${model} missing unsupportedImage === true`);
-      assert.ok(
-        caught.message.includes(model),
-        `A1 violated: error for ${provider}/${model} must name requested model, got: ${caught.message}`
-      );
-      const mentionedVision = visionCandidates.find((v) => caught.message.includes(v));
-      assert.ok(
-        mentionedVision,
-        `A1 violated: error for ${provider}/${model} must name a vision-capable model (${visionCandidates.join(', ')}), got: ${caught.message}`
-      );
-      assert.equal(
-        modelAcceptsImages(provider, mentionedVision),
-        true,
-        `A1 violated: suggested model ${mentionedVision} must itself accept images`
-      );
+    for (const [i, { provider, model, visionCandidates }] of [...TEXT_ONLY_MODELS, ...TEXT_ONLY_MODELS].entries()) {
+      const llm = createLLM(makeSettings(provider, model, { smart: rng() < 0.5 }));
+      let told = 0;
+      const caught = await llm.stream({
+        system: 'Be concise.',
+        turns: randomTurns(rng, randomText(rng, `a1-${i}`)),
+        imageDataUrl: randomImageDataUrl(rng),
+        needsPicture: true,
+        onPictureDropped: () => told++,
+        onToken: () => {}
+      }).then(() => null, (e) => e);
+      assert.ok(caught instanceof Error, `${provider}/${model} did not throw`);
+      assert.equal(caught.unsupportedImage, true);
+      assert.ok(caught.message.includes(model), `must name the model, got: ${caught.message}`);
+      const other = visionCandidates.find((v) => caught.message.includes(v));
+      assert.ok(other, `must name a model that sees pictures, got: ${caught.message}`);
+      assert.equal(modelAcceptsImages(provider, other), true);
+      assert.equal(told, 0);
     }
-    assert.equal(requests.length, 0, 'total outbound requests across all A1 cases must be 0');
+    assert.equal(requests.length, 0);
+  });
+});
+
+test('A1: a typed question gets its answer without the picture, and the person is told once (seeded generator)', async () => {
+  const rng = makeRng(SEED + 11);
+  await withLocalServer(sendOkSse, async ({ requests }) => {
+    for (const [i, { provider, model, visionCandidates }] of [...TEXT_ONLY_MODELS, ...TEXT_ONLY_MODELS].entries()) {
+      const userText = randomText(rng, `a1-typed-${i}`);
+      const before = requests.length;
+      const told = [];
+      const llm = createLLM(makeSettings(provider, model, { smart: rng() < 0.5 }));
+      const answer = await llm.stream({
+        system: 'Be concise.',
+        turns: randomTurns(rng, userText),
+        imageDataUrl: randomImageDataUrl(rng),
+        onPictureDropped: ({ message }) => told.push(message),
+        onToken: () => {}
+      });
+      assert.equal(answer, 'ok', `${provider}/${model} must answer`);
+      assert.equal(requests.length - before, 1);
+      const { messages } = requests[requests.length - 1].body;
+      assert.ok(messages.every((m) => typeof m.content === 'string'), 'no picture part goes out');
+      assert.equal(messages[messages.length - 1].content, userText);
+      assert.match(messages[0].content, /^Be concise\.[^]*no picture of the screen/, 'the model knows that it has no picture');
+      assert.equal(told.length, 1);
+      assert.ok(told[0].includes(model) && visionCandidates.some((v) => told[0].includes(v)), told[0]);
+    }
   });
 });
 
@@ -394,7 +396,7 @@ const OTHER_400_BODIES = [
   { error: { message: 'Invalid parameter temperature: must be between 0 and 2.', type: 'invalid_request_error' } }
 ];
 
-test('A4: 400 and 422 does-not-support-image responses from unknown or custom models become the clear error (seeded generator)', async () => {
+test('A4: 400 and 422 does-not-support-image responses from unknown or custom models become the clear error when the request needs its picture (seeded generator)', async () => {
   const rng = makeRng(SEED + 40);
   let nextStatus = 400;
   let nextBody = DOES_NOT_SUPPORT_IMAGE_BODIES[0];
@@ -420,6 +422,7 @@ test('A4: 400 and 422 does-not-support-image responses from unknown or custom mo
           system: 'Be concise.',
           turns: randomTurns(rng, userText),
           imageDataUrl,
+          needsPicture: true,
           onToken: () => {}
         });
       } catch (err) {
@@ -443,7 +446,7 @@ test('A4: 400 and 422 does-not-support-image responses from unknown or custom mo
   });
 });
 
-test('A4: 400 and 422 content-must-be-a-string and image-not-supported responses become the clear error (seeded generator)', async () => {
+test('A4: 400 and 422 content-must-be-a-string and image-not-supported responses become the clear error when the request needs its picture (seeded generator)', async () => {
   const rng = makeRng(SEED + 4);
   let nextStatus = 400;
   let nextBody = CONTENT_STRING_OR_UNSUP_BODIES[0];
@@ -469,6 +472,7 @@ test('A4: 400 and 422 content-must-be-a-string and image-not-supported responses
           system: 'Be concise.',
           turns: randomTurns(rng, userText),
           imageDataUrl,
+          needsPicture: true,
           onToken: () => {}
         });
       } catch (err) {
@@ -488,6 +492,35 @@ test('A4: 400 and 422 content-must-be-a-string and image-not-supported responses
       );
       assert.doesNotMatch(caught.message, /"invalid_request_error"/, 'clear error must not leak raw provider JSON');
       assert.equal(caught.message, unsupportedImageMessage(provider, model));
+    }
+  });
+});
+
+test('A4: a typed question to an unknown model that refuses the picture is asked once more without it', async () => {
+  const rng = makeRng(SEED + 43);
+  const bodies = [...CONTENT_STRING_OR_UNSUP_BODIES, ...DOES_NOT_SUPPORT_IMAGE_BODIES];
+  let refusal = bodies[0];
+  await withLocalServer((entry, res) => {
+    if (entry.body.messages.every((m) => typeof m.content === 'string')) return sendOkSse(entry, res);
+    res.writeHead(400, { 'content-type': 'application/json' });
+    res.end(JSON.stringify(refusal));
+  }, async ({ baseUrl, requests }) => {
+    for (let i = 0; i < bodies.length; i++) {
+      refusal = bodies[i];
+      const { provider, model } = UNKNOWN_MODEL_CASES[i % UNKNOWN_MODEL_CASES.length];
+      const before = requests.length;
+      const told = [];
+      const answer = await createLLM(makeSettings(provider, model, { baseUrl })).stream({
+        system: 'Be concise.',
+        turns: randomTurns(rng, randomText(rng, `a4-again-${i}`)),
+        imageDataUrl: randomImageDataUrl(rng),
+        onPictureDropped: ({ message }) => told.push(message),
+        onToken: () => {}
+      });
+      assert.equal(answer, 'ok', refusal.error.message);
+      assert.equal(requests.length - before, 2, 'asked once more, never in a loop');
+      assert.equal(told.length, 1);
+      assert.ok(told[0].includes(model), told[0]);
     }
   });
 });
@@ -736,7 +769,7 @@ function createSlidesHarness(settings) {
 
 test('A5: slide captions stop after the first pre-flight unsupported-image error and notify once', async () => {
   await withLocalServer(sendOkSse, async ({ requests }) => {
-    const settings = makeSettings('groq', 'llama-3.3-70b-versatile', { smart: true });
+    const settings = makeSettings('groq', 'openai/gpt-oss-120b', { smart: true });
     const harness = createSlidesHarness(settings);
 
     await harness.pollSlides();
@@ -750,7 +783,7 @@ test('A5: slide captions stop after the first pre-flight unsupported-image error
     const statusEvents = harness.sent.filter((e) => e.channel === 'status');
     assert.equal(statusEvents.length, 1, 'must tell the person exactly once');
     assert.ok(
-      statusEvents[0].payload.message.includes('llama-3.3-70b-versatile'),
+      statusEvents[0].payload.message.includes('openai/gpt-oss-120b'),
       `status message should explain the model issue, got: ${statusEvents[0].payload.message}`
     );
   });
