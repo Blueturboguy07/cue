@@ -46,7 +46,9 @@ function openReportWindow() {
     webPreferences: { preload: path.join(__dirname, 'report-preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true },
   });
   if (hidden) {
-    w.setContentProtection(true);
+    const keepOut = () => w.setContentProtection(true);
+    keepOut();
+    w.on('show', keepOut); // Windows: a window that was hidden at the first call is in captures again when it is shown
     if (process.platform === 'darwin') w.setHiddenInMissionControl(true);
   }
   if (parent) w.setAlwaysOnTop(true, 'screen-saver', 1); // the level of cue's bar

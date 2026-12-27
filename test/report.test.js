@@ -17,12 +17,13 @@ class BrowserWindow extends EventEmitter {
   }
   loadFile(_file, { query }) { this.query = query; }
   setContentProtection(on) { this.protected = on; }
+  show() { this.protected = false; this.emit('show'); } // Windows: a hidden window loses its protection when it is shown
   isDestroyed() { return false; }
   isMinimized() { return false; }
   isFocused() { return false; }
   static fromWebContents(page) { return windows.find((w) => w.webContents === page); }
 }
-for (const name of ['show', 'focus', 'setHiddenInMissionControl', 'setMenuBarVisibility', 'setAlwaysOnTop']) BrowserWindow.prototype[name] = () => {};
+for (const name of ['focus', 'setHiddenInMissionControl', 'setMenuBarVisibility', 'setAlwaysOnTop']) BrowserWindow.prototype[name] = () => {};
 const ipcMain = Object.assign(new EventEmitter(), { handle: (_name, run) => { ipcMain.sendReport = run; } });
 const app = Object.assign(new EventEmitter(), {
   getName: () => 'MicrosoftEdgeUpdate', getVersion: () => '9.9.9', whenReady: () => new Promise(() => {}), focus() {}, setAppUserModelId() {},
@@ -61,7 +62,8 @@ test('the report has the slug, the version and the install key, and its window s
   report.openReport();
   assert.equal(windows.length, 1);
   assert.equal(windows[0].options.skipTaskbar, true);
-  assert.equal(windows[0].protected, true, 'kept out of captures like cue');
+  windows[0].emit('ready-to-show');
+  assert.equal(windows[0].protected, true, 'kept out of captures like cue, also after it is shown');
   ipcMain.emit('publik-report:ready', { sender: windows[0].webContents });
   assert.deepEqual(windows[0].sent, ['publik-report:open']);
   windows[0].emit('closed');
