@@ -5,7 +5,7 @@
 // - The image is the plain word "cue" (scripts/make-tray-glyphs.py; no drawing, no logo). On macOS it is a
 //   template image, which macOS tints for a light or dark menu bar. On Windows and Linux it is white on a dark
 //   taskbar or panel and black on a light one.
-// - The menu has two items: Show (cue's window, with its panel open) and Quit.
+// - The menu: Show (cue's window, with its panel open), Report a Bug (src/report.js) and Quit.
 // - No Dock icon: cue is an LSUIElement app (electron-builder.cjs); a menu bar item adds none.
 // - Screen shares. "protect" is true when cue's own window is kept out of captures (main.js
 //   captureProtectionOn: macOS and Windows, not with CUE_NO_PROTECT=1; never on Linux, where screen shares
@@ -20,7 +20,7 @@
 const path = require('path');
 
 const TRAY_DIR = path.join(__dirname, 'tray');
-const LABELS = Object.freeze({ show: 'Show', quit: 'Quit', tooltip: 'cue' });
+const LABELS = Object.freeze({ show: 'Show', report: 'Report a Bug', quit: 'Quit', tooltip: 'cue' });
 
 /** The image file for this platform; `darkPanel` picks white (true) or black (false) on Windows and Linux. */
 function trayImagePath(platform, darkPanel) {
@@ -56,7 +56,7 @@ function linuxPanelIsDark({ desktop = '', prefersDark = false } = {}) {
  * Returns { tray, setDarkPanel, isRemoved }. `macShare` is cue_share.node (null when it is missing: a
  * protected macOS item is then removed). `onRemoved(reason)` runs when a protected macOS item is removed.
  */
-function createCueTray({ Tray, Menu, nativeImage, platform, protect, macShare = null, darkPanel = true, onShow, onQuit, onRemoved = () => {}, log = () => {}, later = setTimeout }) {
+function createCueTray({ Tray, Menu, nativeImage, platform, protect, macShare = null, darkPanel = true, onShow, onReport, onQuit, onRemoved = () => {}, log = () => {}, later = setTimeout }) {
   if (!trayAllowed({ platform, protect })) {
     log('no tray icon: the taskbar shows in every capture, and cue is hidden from captures');
     return null;
@@ -79,6 +79,7 @@ function createCueTray({ Tray, Menu, nativeImage, platform, protect, macShare = 
   if (!guarded) tray.setToolTip(LABELS.tooltip); // a tooltip is a window of its own, which captures show
   const menu = Menu.buildFromTemplate([
     { label: LABELS.show, click: () => onShow() },
+    { label: LABELS.report, click: () => onReport() },
     { type: 'separator' },
     { label: LABELS.quit, click: () => onQuit() },
   ]);

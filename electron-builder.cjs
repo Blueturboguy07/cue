@@ -108,6 +108,12 @@ module.exports = {
     category: "Utility",
     // The AppImage and the .deb take one PNG for each size from this folder.
     icon: "build-resources/icons",
+    // "Report a Bug" in the menu of the app's icon (src/report.js). The full path: another program is called
+    // "cue" too. It works for the .deb; the AppImage has no fixed place.
+    desktop: {
+      entry: { Actions: "ReportABug;" },
+      desktopActions: { ReportABug: { Name: "Report a Bug", Exec: "/opt/cue/cue --report-a-bug" } },
+    },
     // The icon of cue's windows in the panel (src/window-icon.js): Electron sets none on Linux.
     extraResources: [{ from: "build-resources/icons/128x128.png", to: "cue-icon.png" }],
     maintainer: "Blueturboguy07 <114044325+Blueturboguy07@users.noreply.github.com>",

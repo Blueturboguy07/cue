@@ -42,7 +42,9 @@
       padding: 32px 30px 24px;
       text-align: center;
       -webkit-app-region: drag;
+      position: relative;
     }
+    #perm-bug { position: absolute; top: 16px; right: 16px; }
     .no-drag { -webkit-app-region: no-drag; }
 
     .perm-icon { font-size: 40px; line-height: 1; margin-bottom: 16px; }
@@ -184,6 +186,7 @@
 <body>
   <div id="perm-root">
     <div class="perm-card">
+      <div class="no-drag" id="perm-bug"></div>
       <div class="perm-icon">🔐</div>
       <div class="perm-title">cue needs your permission</div>
       <div class="perm-desc">
@@ -226,9 +229,14 @@
     </div>
   </div>
 
+  <script src="publik-report.js"></script>
   <script>
     (function () {
       const cue = window.cue;
+      PublikReport.mount({
+        target: '#perm-bug', pages: ['permissions'],
+        colors: { bg: '#14161c', surface: '#262932', text: '#f2f2f3', muted: '#a3a5ab', line: '#3f434d', font: 'var(--font)' },
+      });
 
       const statusMic = document.getElementById('status-mic');
       const statusScreen = document.getElementById('status-screen');

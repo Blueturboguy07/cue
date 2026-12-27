@@ -1,6 +1,9 @@
 const { contextBridge, ipcRenderer } = require('electron');
 const platform = process.platform;
 
+// The permission window has the page "Report a Bug" itself. cue's bar opens it in a window of its own (src/report.js).
+if (location.pathname.endsWith('/permissions.html')) require('./src/report-preload.cjs');
+
 contextBridge.exposeInMainWorld('cue', {
   platform,
   // cue's window is kept out of captures (main.js captureProtectionOn): the page shows no native tooltips.
@@ -44,6 +47,8 @@ contextBridge.exposeInMainWorld('cue', {
   appLinkConsentRespond: (id, allowed) => ipcRenderer.send('applink:consent-response', { id, allowed }),
   pickProfileDocument: () => ipcRenderer.invoke('profile:pickDocument'),
   quit: () => ipcRenderer.send('app:quit'),
+  reportOpen: () => ipcRenderer.send('report:open'),
+  reportPage: (name) => ipcRenderer.send('report:page', name),
   updatesCheck: () => ipcRenderer.send('updates:check'),
   updatesRespond: (id, response) => ipcRenderer.send('updates:response', { id, response }),
   permissionsCheck: () => ipcRenderer.invoke('permissions:check'),
