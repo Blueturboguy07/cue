@@ -1,7 +1,7 @@
 // cue's icon on cue's own windows on Linux (0.2.24 check on a clean Ubuntu machine, Dec 13 2026).
 // The panel, the window list and Alt+Tab draw a window's own icon (_NET_WM_ICON). Electron sets none on Linux,
-// and cue's window class (MicrosoftEdgeUpdate, from app.setName in main.js) matches no .desktop file, so the
-// "Sign in with publik" window showed a generic window icon in the panel. macOS takes the icon from the app
+// and the AppImage has no .desktop file that a panel could match with cue's window class, so the "Sign in with
+// publik" window showed a generic window icon in the panel. macOS takes the icon from the app
 // bundle and Windows from cue.exe: they need nothing here.
 const path = require('path');
 const fs = require('fs');

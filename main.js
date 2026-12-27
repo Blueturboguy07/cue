@@ -305,7 +305,7 @@ async function getWhisperOverview() {
 // the history sidebar can slide out left or right. Must match --main-w/--side-w in
 // styles.css. Saved windowX is the main column's x, not the window's.
 const MAIN_W = 700, SIDE_W = 300;
-const WINDOW_TITLE = isLinux ? 'cue' : 'Microsoft Edge Update';
+const WINDOW_TITLE = 'cue';
 
 function saveWindowPosition() {
   if (!win || win.isDestroyed()) return;
@@ -404,8 +404,6 @@ function createWindow() {
     moveSaveTimer = setTimeout(saveWindowPosition, 500);
   });
 
-  // The disguised title keeps cue unnamed in task lists on macOS and Windows. Linux shows the title in the
-  // taskbar and cannot hide cue from screen shares anyway, so there it is plain "cue" (blind test r2 #33).
   win.setTitle(WINDOW_TITLE); // set before load
 
   win.webContents.on('context-menu', (_e, params) => {
@@ -2279,11 +2277,6 @@ app.whenReady().then(async () => {
   // macOS, run from another folder than Applications: offer to move there, once per start (owner, Dec 12
   // 2026; src/move-to-applications.js). After a move cue quits here and starts again from Applications.
   if (isMac && await offerMoveToApplications({ app, dialog, log: (msg) => console.log('[cue]', msg) })) return;
-
-  app.setName('MicrosoftEdgeUpdate');
-  if (isWindows) {
-    process.title = 'MicrosoftEdgeUpdate';
-  }
 
   // Sign in with publik, before any other window. The gate shows its screens
   // in a small window and resolves once this computer is signed in, with no

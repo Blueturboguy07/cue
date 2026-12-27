@@ -26,7 +26,7 @@ class BrowserWindow extends EventEmitter {
 for (const name of ['focus', 'setHiddenInMissionControl', 'setMenuBarVisibility', 'setAlwaysOnTop']) BrowserWindow.prototype[name] = () => {};
 const ipcMain = Object.assign(new EventEmitter(), { handle: (_name, run) => { ipcMain.sendReport = run; } });
 const app = Object.assign(new EventEmitter(), {
-  getName: () => 'MicrosoftEdgeUpdate', getVersion: () => '9.9.9', whenReady: () => new Promise(() => {}), focus() {}, setAppUserModelId() {},
+  getName: () => 'cue', getVersion: () => '9.9.9', whenReady: () => new Promise(() => {}), focus() {}, setAppUserModelId() {},
   requestSingleInstanceLock: () => true, exit() {},
 });
 const area = { x: 0, y: 0, width: 1280, height: 800 };
