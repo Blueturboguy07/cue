@@ -81,9 +81,9 @@ function controlsOfIndexHtml(body) {
   return out;
 }
 
-test('index.html: 14 controls carry a title (the native tooltips that captures showed)', () => {
+test('index.html: 15 controls carry a title (the native tooltips that captures showed)', () => {
   const p = page();
-  assert.equal(controlsOfIndexHtml(p.body).length, 14);
+  assert.equal(controlsOfIndexHtml(p.body).length, 15);
 });
 
 test('protected: no title stays in the page; the words stay as the hint and as the accessible name', () => {

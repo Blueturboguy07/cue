@@ -24,6 +24,7 @@
   $('#tb-settings-btn').innerHTML = icon('settings', { size: 16 });
   $('.tb-hide .chev').innerHTML = icon('chevron-down', { size: 14 });
   $('#opacity-btn .ic').innerHTML = icon('eclipse', { size: 14 });
+  $('#report-btn').innerHTML = icon('bug', { size: 16 });
   $('#quit-btn').innerHTML = icon('x', { size: 14 });
   document.querySelector('.act[data-mode="assist"] .ic').innerHTML = icon('monitor', { size: 16 });
   document.querySelector('.act[data-mode="say"] .ic').innerHTML = icon('wand-sparkles', { size: 16 });
@@ -2313,6 +2314,19 @@
     setInterval(updateShape, 150);
     window.addEventListener('resize', updateShape);
   }
+
+  // ---- "Report a Bug": the page opens in a window of its own (src/report.js) ----
+  $('#report-btn').addEventListener('click', () => cue.reportOpen());
+  // The name of cue's open page goes into a report, never what is on it.
+  function openPage() {
+    if (!$('#onboard-scrim').classList.contains('hidden')) return 'setup';
+    if (!$('#settings-scrim').classList.contains('hidden')) return `settings ${$('.s-tab.on').dataset.tab}`;
+    if ($('#panel-wrap').classList.contains('collapsed')) return 'bar';
+    return $('#transcript-sidebar').classList.contains('open') ? 'transcript' : 'answers';
+  }
+  const pageWatch = new MutationObserver(() => cue.reportPage(openPage()));
+  for (const el of document.querySelectorAll('#onboard-scrim, #settings-scrim, #panel-wrap, #transcript-sidebar, .s-tab')) pageWatch.observe(el, { attributes: true, attributeFilter: ['class'] });
+  cue.reportPage(openPage());
 
   // ---- window drag: press anywhere on the toolbar that isn't a control ----
   const toolbar = $('#toolbar');

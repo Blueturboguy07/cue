@@ -12,10 +12,13 @@
 //
 // Closing the gate window before the gate resolves quits the app: there is no way past it.
 const { app, BrowserWindow, ipcMain, shell, screen } = require("electron");
+const { readFileSync } = require("node:fs");
 const { join } = require("node:path");
 
 const PRELOAD = join(__dirname, "publik-gate-preload.cjs");
 const CHANNEL = "publik-gate:press";
+// "Report a Bug", also before the sign-in. The page of this window is a data: address and cannot load a file.
+const REPORT = readFileSync(join(__dirname, "..", "renderer", "publik-report.js"), "utf8");
 
 function isPublikPage(url) {
   try { return new URL(url).origin === "https://publikhq.com"; } catch { return false; }
@@ -57,7 +60,8 @@ function page(screen, appName) {
 <p>${esc(screen.body)}</p>
 ${screen.note ? `<p class="note">${esc(screen.note)}</p>` : ""}
 <div class="buttons">${buttons}</div>
-</main><script>
+</main><script>${REPORT}</script><script>
+  PublikReport.mount({ pages: ["${esc(screen.id)}"], colors: { light: { bg: "#fafafa", surface: "#ededed", text: "#1b1b1b" }, dark: { bg: "#1e1e1e", surface: "#2c2c2c", text: "#ececec", line: "#484848" } } });
   for (const b of document.querySelectorAll("button")) {
     b.addEventListener("click", () => { if (window.publikGate) window.publikGate.press(b.dataset.action); });
   }
@@ -246,4 +250,4 @@ function electronGateUI({ appName = app.getName(), width = 480, height = 380 } =
   };
 }
 
-module.exports = { electronGateUI, openSignInView, fitToWorkArea, placeClearOf };
+module.exports = { electronGateUI, openSignInView, fitToWorkArea, pointerWorkArea, placeClearOf };

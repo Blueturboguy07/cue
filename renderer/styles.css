@@ -117,6 +117,9 @@ html.capture-protected, html.capture-protected *, html.capture-protected *::befo
 #toolbar button { border: none; background: transparent; color: #fff; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; transition: background 140ms ease, transform 140ms ease; }
 .tb-logo, .tb-settings { width: 28px; height: 28px; border-radius: 50%; background: rgba(255,255,255,0.06) !important; }
 .tb-logo:hover, .tb-settings:hover { background: rgba(255,255,255,0.12) !important; }
+/* Report a Bug: 32 px to click, the round part is 28 px like its neighbours, and the bar keeps its height. */
+.tb-report { width: 32px; height: 32px; margin: -2px 0; padding: 2px; border-radius: 50%; flex: none; background: rgba(255,255,255,0.06) content-box !important; }
+.tb-report:hover { background: rgba(255,255,255,0.12) content-box !important; }
 .tb-hide { gap: 6px; padding: 5px 12px 5px 10px; border-radius: var(--r-pill); font-size: 13px; font-weight: 500; }
 .tb-hide:hover { background: rgba(255,255,255,0.08); }
 .tb-hide .chev { width: 14px; height: 14px; display: inline-flex; color: rgba(255,255,255,0.9); }

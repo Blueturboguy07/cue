@@ -1121,6 +1121,9 @@ function createLLM(settings) {
         const wrapped = formatProviderErrorMessage(error, provider, failedModel, { hasPicture });
         const err = wrapped instanceof Error ? wrapped : new Error(wrapped);
         if (hasPicture && provider !== PUBLIK_PROVIDER && (error.unsupportedImage || isUnsupportedImageError(error))) err.unsupportedImage = true;
+        // For the event log and a bug report: the kind of the error, never its text (main.js runFeature).
+        const status = error && (error.status || error.statusCode);
+        err.kind = status ? `http_${status}` : (error && (error.code || error.name)) || null;
         return err;
       };
       const answer = async () => {

@@ -36,14 +36,14 @@ function fakeElectron() {
   return { Tray, Menu, nativeImage, calls };
 }
 
-test('D1: the tray menu is Show and Quit, the tooltip is "cue", and both items do what they say', () => {
+test('D1: the tray menu is Show, Report a Bug and Quit, the tooltip is "cue", and the items do what they say', () => {
   const e = fakeElectron();
-  let shown = 0, quit = 0;
-  tray.createCueTray({ ...e, platform: 'win32', protect: false, onShow: () => shown++, onQuit: () => quit++, later: () => {} });
+  let shown = 0, reported = 0, quit = 0;
+  tray.createCueTray({ ...e, platform: 'win32', protect: false, onShow: () => shown++, onReport: () => reported++, onQuit: () => quit++, later: () => {} });
   const items = e.calls.menu.items;
-  assert.deepEqual(items.map((i) => i.label || i.type), ['Show', 'separator', 'Quit']);
-  items[0].click(); items[2].click();
-  assert.equal(shown, 1); assert.equal(quit, 1);
+  assert.deepEqual(items.map((i) => i.label || i.type), ['Show', 'Report a Bug', 'separator', 'Quit']);
+  items[0].click(); items[1].click(); items[3].click();
+  assert.equal(shown, 1); assert.equal(reported, 1); assert.equal(quit, 1);
   assert.equal(e.calls.tooltip, 'cue');
   e.calls.on.click(); // Windows: a left-click opens the same menu
   assert.equal(e.calls.popped, 1);

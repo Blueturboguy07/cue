@@ -226,7 +226,7 @@ test('2: the startup check is a free "list models" call: 401 is bad, 200 is ok, 
 });
 
 test('2: main.js runs the check at startup and after a new own key, and hands the result over in its view', () => {
-  assert.match(fnFrom(mainSrc, 'function launchApp() {'), /registerShortcuts\(\);\n\s+startupChecks\(\);\n\s+createTrayOnce\(\);\n\}/);
+  assert.match(fnFrom(mainSrc, 'function launchApp() {'), /registerShortcuts\(\);\n\s+startupChecks\(\);\n\s+createTrayOnce\(\);\n/);
   assert.match(fnFrom(mainSrc, 'function checkSelectedOwnKey() {'), /if \(!provider \|\| provider === publik\.PUBLIK_PROVIDER \|\| !key\) return;/);
   assert.match(fnFrom(mainSrc, 'function checkSelectedOwnKey() {'), /if \(verdict === 'bad' && now\.provider === provider && now\.apiKeys\[provider\] === key\) markOwnKeyFailed\(provider\);/);
   assert.match(mainSrc, /if \(next\.provider !== beforeProvider \|\| nextKey !== beforeKey\) \{\n\s+if \(ownKeyFailure && !ownKeyFailedFor\(next\)\) \{ ownKeyFailure = null; publikPush\(\); \}\n\s+checkSelectedOwnKey\(\);/);

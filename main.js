@@ -16,7 +16,8 @@ const { rms16 } = require('./src/wav');
 const { createStreamingSTT } = require('./src/stt-streaming');
 const { AdaptiveVAD, AudioRingBuffer } = require('./src/vad');
 const { buildInterviewContext, detectCategory } = require('./src/interview-context');
-const { startAppLink, stopAppLink, recordEvent, appLinkConsentState, revokeAppLinkCaller } = require('./src/applink');
+const appLink = require('./src/applink');
+const { startAppLink, stopAppLink, appLinkConsentState, revokeAppLinkCaller } = appLink;
 const publik = require('./src/publik-ui');
 // The one publik module (src/publik.js): the sign-in gate at start-up, this
 // computer's key, GET /wallet and usage telemetry. Only this process holds
@@ -25,6 +26,10 @@ const publikModule = require('./src/publik');
 const { electronGateUI, openSignInView, placeClearOf } = require('./src/publik-gate');
 const cueTray = require('./src/tray');
 const { offerMoveToApplications } = require('./src/move-to-applications');
+// "Report a Bug": the button in cue's bar, the tray menu, the taskbar menu (Windows) and the page's window.
+const report = require('./src/report');
+// Every event also gives its codes (never its text) to a bug report.
+function recordEvent(event) { report.noteEvent(event); return appLink.recordEvent(event); }
 // Signed self-updates from publik's update feed (publik-updater.cjs, docs/updates.md).
 const { startUpdates } = require('./publik-updater.cjs');
 // What this build can do: `available` is true when the build carries a publik
@@ -120,6 +125,10 @@ const WIN_IS_LOCAL_CONSOLE_SESSION = !isWindows || process.env.SESSIONNAME === '
 function captureProtectionOn() {
   return !process.env.CUE_NO_PROTECT && WIN_IS_LOCAL_CONSOLE_SESSION && !isLinux && WIN_SUPPORTS_CONTENT_PROTECTION;
 }
+report.setupCueReport({
+  slug: publikModule.APP_SLUG, key: () => publikModule.readCredential()?.key, origin: process.env.PUBLIK_ORIGIN,
+  mainWindow: () => win, protect: captureProtectionOn,
+});
 // Tells the main window's page (preload.js cue.captureProtected) that cue is kept out of captures.
 const CAPTURE_PROTECTED_ARG = '--cue-capture-protected';
 
@@ -1271,7 +1280,7 @@ async function runFeature(mode, userText) {
     // GET /wallet shortly after the answer — one request per answer, debounced.
     if (settings.provider === publik.PUBLIK_PROVIDER) publikScheduleWalletRefresh();
   } catch (e) {
-    recordEvent({ level: 'error', event: e && e.emptyAnswer ? 'llm_empty_answer' : 'llm_failed', msg: e && e.message ? e.message : String(e), frame: 'runFeature', context: { mode, provider: store.getSettings().provider, finishReason: (e && e.finishReason) || null, stopKind: (e && e.stopKind) || null, retryFailed: (e && e.retryFailed) || null } });
+    recordEvent({ level: 'error', event: e && e.emptyAnswer ? 'llm_empty_answer' : 'llm_failed', code: (e && e.kind) || null, msg: e && e.message ? e.message : String(e), frame: 'runFeature', context: { mode, provider: store.getSettings().provider, finishReason: (e && e.finishReason) || null, stopKind: (e && e.stopKind) || null, retryFailed: (e && e.retryFailed) || null } });
     // A bad own key: plain words, "Switch to publik" first, "Fix my key"
     // second; never the provider's raw 401.
     if (e && e.ownKeyFailed) {
@@ -2150,6 +2159,8 @@ function launchApp() {
   registerShortcuts();
   startupChecks();
   createTrayOnce();
+  // cue was started with "Report a Bug" from its icon. An open permission window has the page itself.
+  if (!permWin) report.openWaiting();
 }
 
 // -------- menu bar / tray icon (owner D1, Dec 12 2026; src/tray.js) --------
@@ -2187,6 +2198,7 @@ function createTrayOnce() {
       macShare: loadMacShare(),
       darkPanel: trayPanelIsDark(),
       onShow: showFromTray,
+      onReport: report.openReport,
       onQuit: () => app.quit(),
       onRemoved: (reason) => recordEvent({ level: 'info', event: 'tray_removed_protected', msg: reason, frame: 'createTrayOnce', context: {} }),
       log: (msg) => console.log('[tray]', msg),

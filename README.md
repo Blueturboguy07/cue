@@ -159,7 +159,7 @@ To use an OpenAI-compatible endpoint, select **Custom** and configure its Base U
 | OpenClaw local gateway | `http://127.0.0.1:18789/v1` | `openclaw/default` |
 | Ollama | `http://127.0.0.1:11434/v1` | An installed Ollama model ID |
 
-Your key is stored **only on your computer** (in `cue-data.json`) and is sent **only** to that provider. cue has no server of its own; the one thing it reports is the anonymous usage count described under [Privacy](#privacy).
+Your key is stored **only on your computer** (in `cue-data.json`) and is sent **only** to that provider. cue has no server of its own; it reports only the anonymous usage count and the bug reports that you send, described under [Privacy](#privacy).
 
 ### Optional — transcribe locally with whisper.cpp
 
@@ -285,7 +285,7 @@ Run `xattr -cr /Applications/cue.app` in Terminal once (see Install → Option A
 
 ## Privacy
 
-- No Cue accounts and no hosted Cue service. The only thing cue reports is the usage count below.
+- No Cue accounts and no hosted Cue service. The only things cue reports are the usage count below and a bug report that you send yourself.
 - Your API keys live in a local file (`cue-data.json`) and are sent only to the provider you chose.
 - When Custom is selected, its API key and LLM request data are sent to the Base URL you configured.
 - Your optional résumé text also lives in `cue-data.json` and is sent with each model request to your selected AI provider. It is stored as plain text; clear it in Settings to remove it.
@@ -293,11 +293,16 @@ Run `xattr -cr /Applications/cue.app` in Terminal once (see Install → Option A
 - Audio utterances and the current transcript stay in memory; Cue does not write captured audio to disk. Downloaded local model files remain on disk until you delete them.
 - Screenshots are sent to your selected chat provider only when a feature needs the screen.
 
+### Bug reports
+
+The round bug button in cue's bar opens **Report a Bug**. Nothing goes out before you press **Send Report**, and the page shows everything that goes with your text: the cue version, your system, the names of cue's pages that you opened, and the codes of errors.
+No audio, transcript, question, answer or screenshot of cue is in it. This computer's publik key goes with it, so publik can answer to your account.
+
 ### Usage counts
 
 After the sign-in, cue sends two small events to publik: `app_opened` at each launch and `active_session` every 30 minutes while cue runs.
 Each event holds the app name (`cue`), the app version, the operating system, the CPU type and a random install ID. This computer's publik key goes with the event so publik can count the install once.
-No audio, transcript, screenshot, prompt, file name or own provider key is ever sent.
+No audio, transcript, screenshot, prompt, file name or own provider key is ever in these events.
 To turn it off, set `DO_NOT_TRACK=1` in the environment before you start cue. Details: <https://publikhq.com/skills/telemetry.md>
 
 ### Updates
