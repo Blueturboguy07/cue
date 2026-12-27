@@ -1,6 +1,6 @@
 // Blind test round r2, Linux problems 12, 13, 33, 46, 47 (all 4 Linux sessions). Repro on a clean Ubuntu 24.04
 // machine with 0.2.21: the welcome said "stays hidden from screen shares", step 2 asked for two macOS
-// permissions with dead buttons, every shortcut showed ⌘, the taskbar said "Microsoft Edge Update", and a grey
+// permissions with dead buttons, every shortcut showed ⌘, the taskbar showed the name of another program, and a grey
 // box covered part of the screen during the guide. The fixed screens were checked there by hand (fix notes).
 const assert = require('node:assert/strict');
 const test = require('node:test');
@@ -37,9 +37,8 @@ test('Windows: the permission step asks only for the microphone', () => {
 });
 
 test('Linux: the window title is "cue"; the sheets have a clear backdrop; keyboard focus shows', () => {
-  assert.match(main, /const WINDOW_TITLE = isLinux \? 'cue' : 'Microsoft Edge Update';/);
+  assert.match(main, /const WINDOW_TITLE = 'cue';/);
   assert.equal((main.match(/win\.setTitle\(WINDOW_TITLE\)/g) || []).length, 2);
-  assert.ok(!main.includes("win.setTitle('Microsoft Edge Update')"));
   assert.match(css, /\.platform-linux #onboard-scrim[^{]*\{\s*background: transparent;/);
   assert.match(css, /button:focus-visible \{ outline: 2px solid/);
   assert.match(renderer, /document\.documentElement\.classList\.add\(`platform-\$\{cue\.platform\}`\);/);

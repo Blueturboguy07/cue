@@ -2,9 +2,8 @@
 # Launches the packaged (unpacked) Windows build on a REAL, non-headless
 # desktop session (a GitHub-hosted windows-latest runner has one — unlike
 # Linux, no Xvfb needed) and asks Win32 directly whether cue's process owns
-# any visible, non-degenerate top-level window. cue deliberately retitles its
-# window to "Microsoft Edge Update" (main.js: win.setTitle(...)) so a reporter
-# — and this oracle — cannot rely on window title or taskbar/Alt+Tab (the
+# any visible, non-degenerate top-level window. A reporter — and this oracle —
+# cannot rely on the taskbar or Alt+Tab (the
 # window is WS_EX_TOOLWINDOW + skipTaskbar): only PID-owned HWNDs count.
 #
 # IsWindowVisible() alone is NOT enough: a first run of this oracle (CI run
