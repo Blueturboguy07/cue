@@ -60,15 +60,15 @@ test('two clicks start one new cue; a ready update restarts cue itself', () => {
   assert.match(readSource('publik-updater.cjs'), /buttons: \['Restart Now', 'Later'\]/);
 });
 
-async function openPage(status) {
+async function openPage(status, platform = 'darwin') {
   const elements = {};
   const element = () => {
     const names = new Set(), on = {};
-    return { textContent: '', className: '', on, names, addEventListener: (k, fn) => { on[k] = fn; },
+    return { textContent: '', innerHTML: 'Tip', className: '', on, names, addEventListener: (k, fn) => { on[k] = fn; },
       classList: { add: (n) => names.add(n), remove: (n) => names.delete(n), toggle: (n, yes) => (yes ? names.add(n) : names.delete(n)) } };
   };
   let restarts = 0, tick;
-  const cue = { platform: 'darwin', permissionsCheck: async () => status.now, permissionsRestart: () => { restarts++; }, log: assert.fail };
+  const cue = { platform, openPane() {}, permissionsCheck: async () => status.now, permissionsRestart: () => { restarts++; }, log: assert.fail };
   vm.runInNewContext(page.match(/<script>([\s\S]*)<\/script>/)[1], {
     window: { cue }, PublikReport: { mount() {} }, setInterval: (fn) => { tick = fn; },
     document: { getElementById: (id) => (elements[id] ??= element()) },
@@ -89,4 +89,15 @@ test('the window changes to one button, "Restart cue", when the switch goes on',
   assert.equal(elements['continue-btn'].names.has('hidden'), true);
   elements['restart-btn'].on.click();
   assert.equal(restarts(), 1);
+});
+
+test('the switch is on for an older cue: Check Again after Open Settings says what to do', async () => {
+  for (const platform of ['darwin', 'win32']) {
+    const { elements } = await openPage({ now: { mic: 'granted', screen: 'denied', restart: false } }, platform);
+    assert.equal(elements['perm-note'].innerHTML, 'Tip');
+    elements['btn-screen'].on.click();
+    await elements['check-btn'].on.click();
+    if (platform === 'darwin') assert.match(elements['perm-note'].innerHTML, /older cue.*click <strong>−<\/strong>/);
+    else assert.equal(elements['perm-note'].innerHTML, 'Tip');
+  }
 });

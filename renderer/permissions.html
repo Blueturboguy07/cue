@@ -253,6 +253,8 @@
       const restartBtn = document.getElementById('restart-btn');
       const note = document.getElementById('perm-note');
       const quitBtn = document.getElementById('quit-btn');
+      const tip = note.innerHTML;
+      let openedScreen = false; // the person was in System Settings for Screen Recording
       let needsRestart = false; // macOS: the switch is on, and cue gets Screen Recording after a restart
 
       function updateUI(status) {
@@ -280,7 +282,12 @@
         continueBtn.disabled = !(micOk && screenOk);
         continueBtn.classList.toggle('hidden', needsRestart);
         restartBtn.classList.toggle('hidden', !needsRestart);
-        if (needsRestart) note.innerHTML = '<strong>One step left:</strong> macOS gives Screen Recording to cue after a restart. Click <strong>Restart cue</strong>. You stay signed in.';
+        // A switch that is on and still refused belongs to an older cue: only a new entry in the list helps, not a restart.
+        note.innerHTML = needsRestart
+          ? '<strong>One step left:</strong> macOS gives Screen Recording to cue after a restart. Click <strong>Restart cue</strong>. You stay signed in.'
+          : openedScreen && !screenOk
+            ? '<strong>Is the switch for cue already on?</strong> It can belong to an older cue. Select cue in that list, click <strong>−</strong>, click <strong>Check Again</strong> here, then turn cue on.'
+            : tip;
       }
 
       async function checkPermissions() {
@@ -309,6 +316,7 @@
           : 'x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone');
       });
       btnScreen.addEventListener('click', () => {
+        openedScreen = cue.platform === 'darwin';
         cue.openPane(isWin
           ? 'ms-settings:privacy'
           : 'x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture');
