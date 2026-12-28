@@ -91,13 +91,23 @@ test('the window changes to one button, "Restart cue", when the switch goes on',
   assert.equal(restarts(), 1);
 });
 
-test('the switch is on for an older cue: Check Again after Open Settings says what to do', async () => {
+test('the switch is on for an older cue: Check Again says what to do', async () => {
   for (const platform of ['darwin', 'win32']) {
     const { elements } = await openPage({ now: { mic: 'granted', screen: 'denied', restart: false } }, platform);
     assert.equal(elements['perm-note'].innerHTML, 'Tip');
-    elements['btn-screen'].on.click();
+    // The box of macOS has its own button to the Settings, so Check Again alone is enough.
     await elements['check-btn'].on.click();
     if (platform === 'darwin') assert.match(elements['perm-note'].innerHTML, /older cue.*Remove every cue in that list with <strong>−<\/strong>, then add cue again with <strong>\+<\/strong>/);
     else assert.equal(elements['perm-note'].innerHTML, 'Tip');
   }
+});
+
+test('the microphone is missing too: the window names both steps, and sees the microphone without Check Again', async () => {
+  const status = { now: { mic: 'denied', screen: 'denied', restart: true } };
+  const { elements, tick } = await openPage(status);
+  assert.match(elements['perm-note'].innerHTML, /Two steps left.*allow the microphone, then click <strong>Restart cue/);
+  status.now = { mic: 'granted', screen: 'denied', restart: true };
+  await tick();
+  assert.equal(elements['status-mic'].textContent, 'Granted');
+  assert.match(elements['perm-note'].innerHTML, /One step left/);
 });
