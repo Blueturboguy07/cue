@@ -167,6 +167,7 @@
       transition: all 160ms ease;
     }
     .perm-continue-btn:hover { filter: brightness(1.08); transform: scale(1.02); }
+    .perm-continue-btn.hidden { display: none; }
     .perm-continue-btn:disabled {
       opacity: 0.35;
       pointer-events: none;
@@ -215,7 +216,7 @@
         <span class="perm-badge" id="badge-screen"></span>
       </div>
 
-      <div class="perm-note">
+      <div class="perm-note" id="perm-note">
         <strong>Tip:</strong> After toggling a permission in System Settings, click <strong>Check Again</strong> below.
         If Screen Recording was just enabled, you may need to restart cue for it to take effect.
       </div>
@@ -225,6 +226,7 @@
         <div class="spacer"></div>
         <button class="perm-check-btn" id="check-btn">Check Again</button>
         <button class="perm-continue-btn" id="continue-btn" disabled>Continue →</button>
+        <button class="perm-continue-btn hidden" id="restart-btn">Restart cue</button>
       </div>
     </div>
   </div>
@@ -248,11 +250,15 @@
       const btnScreen = document.getElementById('btn-screen');
       const checkBtn = document.getElementById('check-btn');
       const continueBtn = document.getElementById('continue-btn');
+      const restartBtn = document.getElementById('restart-btn');
+      const note = document.getElementById('perm-note');
       const quitBtn = document.getElementById('quit-btn');
+      let needsRestart = false; // macOS: the switch is on, and cue gets Screen Recording after a restart
 
       function updateUI(status) {
         const micOk = status.mic === 'granted';
-        const screenOk = status.screen === 'granted';
+        needsRestart = status.restart === true;
+        const screenOk = status.screen === 'granted' || needsRestart;
 
         // Mic
         rowMic.className = 'perm-row no-drag ' + (micOk ? 'granted' : 'denied');
@@ -264,7 +270,7 @@
 
         // Screen
         rowScreen.className = 'perm-row no-drag ' + (screenOk ? 'granted' : 'denied');
-        statusScreen.textContent = screenOk ? 'Granted' : (status.screen === 'not-determined' ? 'Not yet requested' : 'Not granted — open Settings to allow');
+        statusScreen.textContent = needsRestart ? 'Allowed — restart cue to use it' : screenOk ? 'Granted' : (status.screen === 'not-determined' ? 'Not yet requested' : 'Not granted — open Settings to allow');
         statusScreen.className = 'perm-status ' + (screenOk ? 'ok' : 'bad');
         badgeScreen.textContent = screenOk ? '✓' : '✗';
         badgeScreen.className = 'perm-badge ' + (screenOk ? 'ok' : 'bad');
@@ -272,6 +278,9 @@
 
         // Continue
         continueBtn.disabled = !(micOk && screenOk);
+        continueBtn.classList.toggle('hidden', needsRestart);
+        restartBtn.classList.toggle('hidden', !needsRestart);
+        if (needsRestart) note.innerHTML = '<strong>One step left:</strong> macOS gives Screen Recording to cue after a restart. Click <strong>Restart cue</strong>. You stay signed in.';
       }
 
       async function checkPermissions() {
@@ -312,6 +321,21 @@
       continueBtn.addEventListener('click', () => {
         cue.permissionsContinue();
       });
+
+      // Restart — cue closes and opens again with the new permission
+      restartBtn.addEventListener('click', () => {
+        restartBtn.disabled = true;
+        cue.permissionsRestart();
+      });
+
+      // macOS: see the switch while System Settings is open next to this window
+      if (cue.platform === 'darwin') {
+        setInterval(async () => {
+          if (needsRestart) return;
+          const status = await cue.permissionsCheck(true).catch(() => null);
+          if (status && status.restart) updateUI(status);
+        }, 3000);
+      }
 
       // Quit
       quitBtn.addEventListener('click', () => cue.quit());

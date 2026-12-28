@@ -1943,7 +1943,7 @@ ipcMain.handle('screen:check', async () => {
 });
 
 // -------- permissions IPC --------
-ipcMain.handle('permissions:check', () => getPermissionStatus());
+ipcMain.handle('permissions:check', (_event, quiet) => getPermissionStatus(quiet === true));
 ipcMain.handle('permissions:request', () => requestPermissions());
 ipcMain.on('permissions:continue', async () => {
   const status = await getPermissionStatus();
@@ -1951,6 +1951,16 @@ ipcMain.on('permissions:continue', async () => {
     if (permWin) { permWin.close(); permWin = null; }
     launchApp();
   }
+});
+let restarting = false;
+ipcMain.on('permissions:restart', () => {
+  if (restarting) return; // a second click must not start a second cue
+  restarting = true;
+  // An update that is ready and waits for its question installs with this restart, and the installer starts cue again.
+  const update = [...updateMessages.values()].find((m) => m.message.buttons[0] === 'Restart Now');
+  if (update) { update.resolve({ response: 0 }); return; }
+  app.relaunch();
+  app.quit();
 });
 
 // -------- shortcuts --------
@@ -1973,9 +1983,9 @@ function registerShortcuts() {
 // especially in dev mode (unsigned / no proper app bundle).  As a fallback we
 // actually attempt a capture and inspect the thumbnail — if it contains any
 // non-zero pixel data, macOS is giving us real screen content, i.e. granted.
-async function verifyScreenAccess() {
+async function verifyScreenAccess(quiet) {
   const sysStatus = systemPreferences.getMediaAccessStatus('screen');
-  if (sysStatus === 'granted') return 'granted';
+  if (sysStatus === 'granted' || quiet) return sysStatus;
 
   // Fallback: try an actual capture and check the thumbnail for real pixels.
   try {
@@ -1993,17 +2003,31 @@ async function verifyScreenAccess() {
   return sysStatus;  // return the original system status if fallback didn't help
 }
 
-async function getPermissionStatus() {
+// macOS answers a running process as it did at its start: Screen Recording that is switched on while cue
+// runs reaches cue only after a restart. A new process gets the present answer, and macOS counts a child
+// of cue as cue, so this child says if only the restart is missing. It never makes macOS ask.
+function screenAccessAfterRestart() {
+  const js = "ObjC.bindFunction('CGPreflightScreenCaptureAccess', ['bool', []]); $.CGPreflightScreenCaptureAccess()";
+  return new Promise((resolve) => {
+    require('child_process').execFile('/usr/bin/osascript', ['-l', 'JavaScript', '-e', js], { timeout: 5000 },
+      (err, out) => resolve(!err && String(out).trim() === 'true'));
+  });
+}
+
+// quiet: only read the answers. The capture attempt in verifyScreenAccess() can make macOS ask.
+async function getPermissionStatus(quiet = false) {
   // systemPreferences.getMediaAccessStatus('microphone') is also implemented on
   // Windows (it reads the Settings > Privacy > Microphone toggle); 'screen' has
   // no per-app gate on Windows so verifyScreenAccess() falls straight through to
   // 'granted' there. Only genuinely ungated platforms (e.g. Linux) keep the old
   // hard-coded "granted" fallback.
   if (process.platform === 'darwin' || process.platform === 'win32') {
-    return {
+    const status = {
       mic: systemPreferences.getMediaAccessStatus('microphone'),
-      screen: await verifyScreenAccess(),
+      screen: await verifyScreenAccess(quiet),
     };
+    if (isMac && status.screen !== 'granted') status.restart = await screenAccessAfterRestart();
+    return status;
   }
   return { mic: 'granted', screen: 'granted' };
 }
