@@ -97,7 +97,7 @@ test('the switch is on for an older cue: Check Again after Open Settings says wh
     assert.equal(elements['perm-note'].innerHTML, 'Tip');
     elements['btn-screen'].on.click();
     await elements['check-btn'].on.click();
-    if (platform === 'darwin') assert.match(elements['perm-note'].innerHTML, /older cue.*click <strong>−<\/strong>/);
+    if (platform === 'darwin') assert.match(elements['perm-note'].innerHTML, /older cue.*Remove every cue in that list with <strong>−<\/strong>, then quit cue and open it again/);
     else assert.equal(elements['perm-note'].innerHTML, 'Tip');
   }
 });
