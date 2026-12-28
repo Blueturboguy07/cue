@@ -51,9 +51,10 @@ contextBridge.exposeInMainWorld('cue', {
   reportPage: (name) => ipcRenderer.send('report:page', name),
   updatesCheck: () => ipcRenderer.send('updates:check'),
   updatesRespond: (id, response) => ipcRenderer.send('updates:response', { id, response }),
-  permissionsCheck: () => ipcRenderer.invoke('permissions:check'),
+  permissionsCheck: (quiet) => ipcRenderer.invoke('permissions:check', quiet),
   permissionsRequest: () => ipcRenderer.invoke('permissions:request'),
   permissionsContinue: () => ipcRenderer.send('permissions:continue'),
+  permissionsRestart: () => ipcRenderer.send('permissions:restart'),
   log: (msg) => ipcRenderer.send('log', msg),
   on: (channel, cb) => {
     const allowed = ['capture:state', 'llm:start', 'llm:thinking', 'llm:token', 'llm:done', 'llm:error', 'status', 'transcript', 'transcript:restore', 'stt:interim', 'stt:final', 'stt:status', 'vad:state', 'applink:consent-request', 'hide:toggle', 'panel:show', 'whisper:download-progress', 'whisper:models-changed', 'publik:state', 'slides:update', 'cursor:point', 'answers:restore', 'updates:message'];
