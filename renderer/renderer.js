@@ -884,7 +884,9 @@
         stream.getTracks().forEach((t) => t.stop());
         showStatus(cue.platform === 'win32'
           ? 'No system-audio loopback track detected. Make sure "Share audio" is checked in the screen share dialog, and that your audio device is not in exclusive mode.'
-          : 'No system-audio loopback track detected. Meeting audio needs macOS 14.4+ — your screen and microphone still work.');
+          : cue.platform === 'linux'
+            ? 'On Linux, cue hears your microphone only. It does not get the sound of the other people in the call.'
+            : 'No system-audio loopback track detected. Meeting audio needs macOS 14.4+ — your screen and microphone still work.');
         return;
       }
       sysStream = stream;
@@ -1922,8 +1924,11 @@
     if (meetingAudioNote) {
       meetingAudioNote.textContent = isMac
         ? 'macOS can only capture system audio through a screen-capture session. While this is on, the menu bar shows the screen-recording indicator and Control Center lists cue under \u201cCurrently Sharing\u201d \u2014 visible to everyone you screen-share with. Off by default; your microphone, screen capture and answers are unaffected.'
-        : 'cue also transcribes the other people in the call, not only your microphone. No recording indicator shows for it.';
+        : isLinux
+          ? 'On Linux, cue hears your microphone only. It does not get the sound of the other people in the call.'
+          : 'cue also transcribes the other people in the call, not only your microphone. No recording indicator shows for it.';
     }
+    if (isLinux) $('#meeting-audio-hint').textContent = 'not available on Linux';
     document.querySelectorAll('#stt-provider-seg button').forEach((button) => {
       button.classList.toggle('on', button.dataset.sttProvider === (settings.sttProvider || 'auto'));
     });
@@ -2483,7 +2488,7 @@
       icon: '👋',
       title: 'Welcome to cue',
       body: isLinux
-        ? 'cue is a private AI copilot that floats over your screen. It can see your screen, hear your meetings, and help you answer questions. On Linux, screen shares show cue.'
+        ? 'cue is a private AI copilot that floats over your screen. It can see your screen, hear your microphone, and help you answer questions. On Linux, cue hears only your microphone, not the other people in a call, and screen shares show cue.'
         : 'cue is a private AI copilot that floats over your screen. It can see your screen, hear your meetings, and help you answer questions – while staying hidden from screen shares.',
       welcome: true
     },
@@ -2523,7 +2528,7 @@
   // Linux has no way to keep a window out of a screen share (main.js skips setContentProtection), so the line
   // says what is true there (blind test r2 #12).
   const WELCOME_SUB = isLinux
-    ? 'A private AI copilot over your screen. It sees your screen and hears your meetings. On Linux, screen shares show cue.'
+    ? 'A private AI copilot over your screen. It sees your screen and hears your microphone only, not the other people in a call. On Linux, screen shares show cue.'
     : 'A private AI copilot over your screen. It sees your screen, hears your meetings, and stays hidden from screen shares.';
   function publikStep() {
     const c = publikState.copy.disclosure;

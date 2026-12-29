@@ -2,7 +2,7 @@
 
 # cue
 
-**An open-source AI copilot that floats over your screen — sees what you see, hears your meetings, and stays hidden from screen shares.**
+**An open-source AI copilot that floats over your screen — sees what you see, hears your meetings, and stays hidden from screen shares.** (On Linux, cue hears your microphone only, and screen shares show it.)
 
 A free, self-hosted alternative to Cluely. Bring your own AI key (OpenAI · Anthropic · Google Gemini · Azure AI Foundry . OpenAI-compatible endpoints).
 
@@ -44,6 +44,9 @@ It's a copilot for **live meetings** ("what do I say to that?") and **coding pro
 
 > [!NOTE]
 > **Meeting audio needs macOS 14.4+.** Capturing the *other* person — what powers **What should I say?** and **Recap** — uses system-audio loopback. On Windows that works out of the box. On macOS it relies on ScreenCaptureKit, which cue enables through Chromium's `MacLoopbackAudioForScreenShare` and `MacSckSystemAudioLoopbackOverride` switches; on older macOS the *Them* channel stays silent while your screen and the **You** channel keep working.
+
+> [!NOTE]
+> **Linux:** On Linux, cue hears your microphone only. It does not get the sound of the other people in a call ([issue 58](https://github.com/Blueturboguy07/cue/issues/58)). Screen shares show cue.
 
 ---
 
