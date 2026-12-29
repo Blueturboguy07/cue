@@ -915,6 +915,7 @@ function publikOutputCap(visibleTokens, model) {
 //   and visible tokens together inside max_tokens. On OpenRouter most
 //   Gemini 3 and 4, Claude 5 and Grok 4 models think when the request has no
 //   reasoning field (openrouter.ai/api/v1/models, "reasoning", 2026-12-28).
+//   Not grok-4.20 and not Gemini 2.5 Flash Lite and Image, or Gemini 1 and 2.0.
 // - anthropic: thinking is off by default when no thinking object is sent, so
 //   cue's Anthropic calls spend 0 thinking tokens and keep the visible cap.
 // - gemini: already handled by geminiGenerationConfig (maxOutputTokens).
@@ -925,12 +926,13 @@ const OPENAI_COMPLETION_TOKENS_MODEL_RE = /^(?:o[134](?:[-.]|$)|gpt-[5-9](?:[-.]
 const NON_THINKING_VARIANT_RE = /(?:^|[-_.])(?:chat|non-?thinking)(?:[-_.]|$)/i;
 const INSTRUCT_VARIANT_RE = /(?:^|[-_.])instruct(?:[-_.]|$)/i;
 const EXPLICIT_THINKING_TAG_RE = /(?:^|[-_.])(?:thinking|reasoner|reasoning|qwq|r1)(?:[-_.:]|$)/i;
-const THINKING_FAMILY_RE = /^(?:o[134](?:[-.]|$)|gpt-[5-9](?:[-.]|$)|gpt-oss(?:[-.]|$)|deepseek-(?:v4-pro|r1|reasoner)(?:[-.]|$)|qwen-?3(?:\.\d+)?(?:[-.:]|$)|minimax-m[1-9](?:[.-]|$)|(?:zai-)?glm-(?:4\.[5-9]|[5-9])(?:[-.]|$)|mimo-v2(?:[-.]|$)|magistral(?:[-.]|$)|muse-spark(?:[-.]|$)|gemini(?:[-.]|$)|claude-(?:[a-z]+-)?(?:[5-9]|latest)(?:[-.]|$)|grok-(?:[4-9]|latest)(?:[-.]|$))/i;
+const THINKING_FAMILY_RE = /^(?:o[134](?:[-.]|$)|gpt-[5-9](?:[-.]|$)|gpt-oss(?:[-.]|$)|deepseek-(?:v4-pro|r1|reasoner)(?:[-.]|$)|qwen-?3(?:\.\d+)?(?:[-.:]|$)|minimax-m[1-9](?:[.-]|$)|(?:zai-)?glm-(?:4\.[5-9]|[5-9])(?:[-.]|$)|mimo-v2(?:[-.]|$)|magistral(?:[-.]|$)|muse-spark(?:[-.]|$)|gemini(?!-(?:(?:flash-|pro-)?1\.[05]|2\.0|2\.5-flash-(?:lite|image)))(?:[-.]|$)|claude-(?:[a-z]+-)?(?:[5-9]|latest)(?:[-.]|$)|grok-(?!4\.20(?:-(?!multi)|$))(?:[4-9]|latest)(?:[-.]|$))/i;
 
-// The name without its maker or path ("google/", "openrouter/google/"). A
+// The name without its maker or path ("google/", "openrouter/google/") and
+// without an OpenRouter preset ("openai/gpt-5-mini@preset/mail"). A
 // suffix (":free", ":thinking", ":8b") counts as one more part of the name.
 function bareModelId(model) {
-  return String(model || '').trim().toLowerCase().replace(/^.*\//, '').replace(/:/g, '-');
+  return String(model || '').trim().toLowerCase().replace(/(.)@.*$/, '$1').replace(/\/+$/, '').replace(/^.*\//, '').replace(/:/g, '-');
 }
 
 function usesMaxCompletionTokens(provider, model) {

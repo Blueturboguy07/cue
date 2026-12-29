@@ -37,11 +37,14 @@ const THINKS = [
   'openrouter/google/gemini-3-pro-preview', '~google/gemini-flash-latest', 'google/gemini-3.5-flash:free',
   'google/gemini-2.5-flash-preview:thinking', 'anthropic/claude-3.7-sonnet:thinking', 'anthropic/claude-opus-5.6',
   '~anthropic/claude-sonnet-latest', 'x-ai/grok-4.7', '~x-ai/grok-latest', 'openai/gpt-5:online',
-  'deepseek/deepseek-r1:free', 'qwen/qwen-plus-2025-07-28:thinking', 'qwen3:8b', 'accounts/fireworks/models/gpt-oss-120b'
+  'deepseek/deepseek-r1:free', 'qwen/qwen-plus-2025-07-28:thinking', 'qwen3:8b', 'accounts/fireworks/models/gpt-oss-120b',
+  'openai/gpt-5-mini@preset/mail', 'google/gemini-3.5-flash@preset/mail', '/models/deepseek-r1-distill/', 'x-ai/grok-4.20-multi-agent'
 ];
 const PLAIN = [
   'openai/gpt-5-chat:free', 'openai/gpt-4o-mini', 'anthropic/claude-3-5-sonnet-latest', 'anthropic/claude-sonnet-4.5',
-  'meta-llama/llama-3.3-70b-instruct:free', 'llama3.1:8b-instruct-q4_K_M', 'google/gemma-3-27b-it:free', 'x-ai/grok-2-1212'
+  'meta-llama/llama-3.3-70b-instruct:free', 'llama3.1:8b-instruct-q4_K_M', 'google/gemma-3-27b-it:free', 'x-ai/grok-2-1212',
+  // The OpenRouter list says that these do not think by default (2026-12-28).
+  'x-ai/grok-4.20', 'google/gemini-2.5-flash-lite', 'google/gemini-2.5-flash-image', 'google/gemini-2.0-flash-001', 'google/gemini-flash-1.5'
 ];
 
 test('1925d51e: a thinking model through Custom has room to think and then write, however its name is typed', async () => {
