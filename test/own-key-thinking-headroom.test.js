@@ -242,7 +242,9 @@ const THINKING_MODELS = [
   { provider: 'minimax', model: 'MiniMax-M3' },
   { provider: 'cerebras', model: 'qwen-3.8-27b' },
   { provider: 'custom', model: 'deepseek-r1' },
-  { provider: 'custom', model: 'qwq-32b' }
+  { provider: 'custom', model: 'qwq-32b' },
+  { provider: 'custom', model: 'google/gemini-3-pro-preview' },
+  { provider: 'custom', model: 'anthropic/claude-3.7-sonnet:thinking' }
 ];
 
 const NON_THINKING_MODELS = [
@@ -254,7 +256,9 @@ const NON_THINKING_MODELS = [
   { provider: 'groq', model: 'meta-llama/llama-4-scout-17b-16e-instruct' },
   { provider: 'deepseek', model: 'deepseek-flash' },
   { provider: 'custom', model: 'llama-3.3-70b-instruct' },
-  { provider: 'custom', model: 'mistral-large-latest' }
+  { provider: 'custom', model: 'mistral-large-latest' },
+  { provider: 'custom', model: 'anthropic/claude-sonnet-4.5' },
+  { provider: 'custom', model: 'google/gemma-3-27b-it:free' }
 ];
 
 // ---- B1: own-key thinking headroom vs exact visible limit -------------------
