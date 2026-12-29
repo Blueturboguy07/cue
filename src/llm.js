@@ -979,6 +979,18 @@ function isRoomRefusal(error) {
   return [400, 402, 413, 422].includes(status) && ROOM_REFUSED_RE.test(error.message || '');
 }
 
+// A Custom server can be in front of a model that refuses max_tokens (gpt-5,
+// o1, o3, o4: issue 63), or be an old one that knows only max_tokens. So cue
+// sends max_tokens, and changes the field when the server's error names it. The
+// answer is kept for this address and model until cue quits.
+const customCompletionCap = new Map();
+const REFUSED_FIELD_RE = /unsupported|not supported|unrecognized|unknown|unexpected|not permitted|not allowed/i;
+function isTokenFieldRefusal(error, field) {
+  const status = error && (error.status || error.statusCode);
+  const message = (error && error.message) || '';
+  return [400, 422].includes(status) && new RegExp(`\\b${field}\\b`).test(message) && REFUSED_FIELD_RE.test(message);
+}
+
 // cue sends no reasoning_effort, so every publik tier thinks at the gateway's
 // default (publik-fast "low", publik-balanced and publik-smart "medium"), as
 // in 0.2.12. Live on publik-balanced (xiaomi/mimo-v2.6-pro), 2026-11-05:
@@ -1091,6 +1103,9 @@ function createLLM(settings) {
       if (provider === PUBLIK_PROVIDER) args.watchDone = true;
       else delete args.watchDone;
       if (provider === 'openai' && usesMaxCompletionTokens(provider, useModel)) args.useMaxCompletionTokens = true;
+      const capKey = provider === CUSTOM_PROVIDER ? JSON.stringify([baseURL, useModel]) : '';
+      if (capKey) args.useMaxCompletionTokens = customCompletionCap.get(capKey) === true;
+      let fieldChanged = false;
       const leavePictureOut = () => {
         args.imageDataUrl = null;
         args.system = (args.system || '') + NO_PICTURE_RULE;
@@ -1108,10 +1123,18 @@ function createLLM(settings) {
       args.onToken = (t) => { wrote = true; if (typeof onToken === 'function') onToken(t); };
       // An own-key server that refused the request before any text gets it once
       // more without the part that it named: the picture, or the room to think.
+      // A Custom server that refused the name of the cap gets the other name.
       const canAskAgain = (error) => {
         if (provider === PUBLIK_PROVIDER || wrote || (args.signal && args.signal.aborted)) return false;
         if (args.imageDataUrl && !args.needsPicture && ((error && error.unsupportedImage) || isUnsupportedImageError(error))) {
           leavePictureOut();
+          return true;
+        }
+        // Before the room check: that one matches "max_tokens" too.
+        if (capKey && !fieldChanged && isTokenFieldRefusal(error, args.useMaxCompletionTokens ? 'max_completion_tokens' : 'max_tokens')) {
+          fieldChanged = true;
+          args.useMaxCompletionTokens = !args.useMaxCompletionTokens;
+          customCompletionCap.set(capKey, args.useMaxCompletionTokens);
           return true;
         }
         if (args.maxTokens > visibleTokens && isRoomRefusal(error)) {
