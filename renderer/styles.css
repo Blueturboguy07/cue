@@ -679,6 +679,7 @@ button:focus-visible { outline: 2px solid rgba(96,165,250,0.95); outline-offset:
 .ob-dots span { width: 7px; height: 7px; border-radius: 50%; background: rgba(255,255,255,0.20); transition: all 220ms ease; }
 .ob-dots span.on { background: var(--accent); width: 20px; border-radius: 4px; }
 .ob-icon { display: flex; justify-content: center; margin-bottom: 12px; font-size: 34px; line-height: 1; }
+.ob-bug { display: grid; place-items: center; width: 56px; height: 56px; border-radius: 50%; background: rgba(255,255,255,0.10); border: 1px solid var(--bd-strong); color: var(--tx-1); }
 .ob-title { font-size: 20px; font-weight: 700; color: var(--tx-1); margin-bottom: 10px; letter-spacing: -0.01em; }
 .ob-body { font-size: 14px; line-height: 1.5; color: var(--tx-2); text-align: left; -webkit-user-select: text; user-select: text; }
 .ob-error.hidden { display: none; }
@@ -696,6 +697,7 @@ button:focus-visible { outline: 2px solid rgba(96,165,250,0.95); outline-offset:
    it, then the cost and data-path fine print. */
 .ob-body .ob-lede { font-size: 16px; font-weight: 600; color: #fff; text-align: center; line-height: 1.4; }
 .ob-body .ob-sub { margin-top: 8px; text-align: center; color: var(--tx-2); font-size: 13px; }
+.ob-body .ob-sub + .ob-lede { margin-top: 12px; }
 .ob-buttons button.ob-link { flex: 0 0 100%; min-width: 0; padding: 2px 6px; border: none; background: transparent; color: var(--tx-2); font-size: 12px; font-weight: 500; text-decoration: underline; }
 .ob-buttons button.ob-link:hover { background: transparent; color: #fff; }
 .ob-after { margin-top: 10px; text-align: left; color: var(--tx-mut); font-size: 11.5px; line-height: 1.45; -webkit-user-select: text; user-select: text; }

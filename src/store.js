@@ -15,6 +15,7 @@ const fileStore = createFileStore(() => app.getPath('userData'), 'cue-data.json'
 const MAX_AI_RULES_CHARS = 2000;
 
 const DEFAULTS = {
+  feedbackStepSeen: false, // the step "Found a bug? Have an idea?" shows one time for each install
   provider: 'openai',
   sttProvider: 'auto',
   localWhisper: {

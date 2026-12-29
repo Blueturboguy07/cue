@@ -2638,6 +2638,11 @@
     const step = OB_STEPS[obIndex];
     const val = (x) => (typeof x === 'function' ? x() : x);
     $('#ob-icon').textContent = val(step.icon);
+    if (step.feedback) $('#ob-icon').innerHTML = '<span class="ob-bug"></span>';
+    if (step.feedback) $('.ob-bug').append(PublikReport.icon(32));
+    for (const [name, value] of [['role', 'dialog'], ['aria-modal', 'true'], ['aria-labelledby', 'ob-title'], ['aria-describedby', 'ob-body']]) {
+      if (step.feedback) $('#onboard').setAttribute(name, value); else $('#onboard').removeAttribute(name);
+    }
     $('#ob-title').textContent = val(step.title);
     $('#ob-body').innerHTML = val(step.body);
     const stepError = typeof step.error === 'function' ? step.error() : '';
@@ -2663,6 +2668,64 @@
     // On the publik step the one blue button is "Sign in with publik"; Next stays quiet.
     $('#ob-next').classList.toggle('quiet', !!step.publik && !noButtons);
     $('#ob-skip').style.visibility = obIndex === OB_STEPS.length - 1 ? 'hidden' : 'visible';
+    if (step.feedback) btns.lastElementChild.focus({ preventScroll: true }); // "Got It"
+  }
+
+  // ---- "Found a bug? Have an idea?" --------------------------------------
+  // The last page of the guide. Who has cue already (or skipped the guide) gets it one time, alone, on a quiet
+  // bar. The words and the bug come from renderer/publik-report.js; its page opens in a window of its own.
+  function feedbackStep() {
+    PublikReport.mount({ app: 'cue', target: null }); // the name for the words; no button from the module
+    const w = PublikReport.stepWords('in the bar');
+    return {
+      feedback: true,
+      publikCard: true, // only its two buttons: no Back, Skip or Done
+      icon: '',
+      title: w.title,
+      body: () => `<div class="ob-sub">${esc(w.text)}</div><div class="ob-lede">${esc(w.reply)}</div>`,
+      buttons: [
+        { label: w.send, action: () => { leaveFeedback(); cue.reportOpen(); } },
+        { label: w.ok, primary: true, action: () => leaveFeedback() }
+      ]
+    };
+  }
+  const feedbackOpen = () => !obScrim.classList.contains('hidden') && !!(OB_STEPS[obIndex] && OB_STEPS[obIndex].feedback);
+  function leaveFeedback() {
+    const at = OB_STEPS.findIndex((st) => st.feedback);
+    finishOnboard();
+    if (at >= 0) OB_STEPS.splice(at, 1); // seen: the guide of the help icon ends at "You're all set" again
+    settings.feedbackStepSeen = true;
+    void cue.settingsSet({ feedbackStepSeen: true });
+  }
+  obScrim.addEventListener('click', (e) => { if (e.target === obScrim && feedbackOpen()) leaveFeedback(); });
+  document.addEventListener('keydown', (e) => {
+    if (!feedbackOpen() || !consentScrim.classList.contains('hidden') || !updateScrim.classList.contains('hidden')) return;
+    if (e.key === 'Escape') { e.preventDefault(); leaveFeedback(); }
+    if (e.key === 'Tab') {
+      e.preventDefault();
+      const [send, ok] = $('#ob-buttons').children;
+      (document.activeElement === ok ? send : ok).focus();
+    }
+  });
+  // Quiet: the guide is done, nothing else is open, no session, no answer, and the person does nothing.
+  function showFeedbackWhenQuiet() {
+    let touched = Date.now();
+    let quiet = 0;
+    for (const type of ['keydown', 'pointerdown', 'wheel']) document.addEventListener(type, () => { touched = Date.now(); }, { capture: true, passive: true });
+    const timer = setInterval(() => {
+      if (settings.feedbackStepSeen) { clearInterval(timer); return; }
+      const free = settings.onboarded && !busy && !input.value && document.visibilityState === 'visible' && Date.now() - touched > 1000 &&
+        !$('#stop-btn').classList.contains('active') && !$('#panel-wrap').classList.contains('collapsed') &&
+        ['#onboard-scrim', '#settings-scrim', '#consent-scrim', '#update-scrim'].every((s) => $(s).classList.contains('hidden'));
+      quiet = free ? quiet + 1 : 0;
+      if (quiet < 3) return;
+      clearInterval(timer);
+      obDialog = true;
+      $('#onboard').classList.add('dialog');
+      obIndex = OB_STEPS.findIndex((st) => st.feedback);
+      obScrim.classList.remove('hidden'); setIgnore(false);
+      renderOnboard();
+    }, 400);
   }
   function showOnboard() { obDialog = false; $('#onboard').classList.remove('dialog'); obIndex = 0; renderOnboard(); obScrim.classList.remove('hidden'); setIgnore(false); }
   async function finishOnboard() {
@@ -2733,6 +2796,8 @@
     // with no question (r2b #5).
     if (isMac) OB_STEPS.splice(OB_STEPS.findIndex((st) => st.permissions), 1, macSetupStep());
 
+    if (!settings.feedbackStepSeen) OB_STEPS.push(feedbackStep());
+
     smartBtn.classList.toggle('on', !!settings.smart);
     // Nothing can answer yet → the "Sign in with publik" prompt instead of the
     // example conversation.
@@ -2751,5 +2816,6 @@
     $('#live-dot').classList.toggle('off', !st.active);
     setSessionButton(st.active);
     if (!settings.onboarded) showOnboard();
+    showFeedbackWhenQuiet();
   })();
 })();
