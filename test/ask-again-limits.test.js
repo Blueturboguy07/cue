@@ -34,6 +34,19 @@ test('Gemini 429: a used-up day is told at once', async () => {
   await assert.rejects(ask(gemini), /429/);
 });
 
+// Google answers a streamed request with "text/event-stream", also when it
+// refuses it, and then its SDK packs Google's JSON into a second JSON
+// (seen Dec 30 2026 with @google/genai and a false key).
+const streamed = (status, error) => Object.assign(new Error(JSON.stringify({ error: { message: JSON.stringify({ error }, null, 2), code: status, status: 'x' } })), { status });
+
+test('Gemini 429 and 400 as the SDK gives them for a stream', async () => {
+  const limit = streamed(429, { code: 429, message: 'Resource has been exhausted', details: [{ retryDelay: '0.01s' }] });
+  script = [limit, [{ text: 'ok', candidates: [{ finishReason: 'STOP' }] }]];
+  assert.equal(await ask(gemini), 'ok');
+  script = [streamed(400, { code: 400, message: 'Request payload size exceeds the limit.', status: 'INVALID_ARGUMENT' })];
+  await assert.rejects(ask(gemini), { message: 'Google did not accept this request: Request payload size exceeds the limit.' });
+});
+
 async function claude(answer, model, params) {
   const caps = [];
   const server = http.createServer((req, res) => {

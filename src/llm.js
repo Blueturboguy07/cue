@@ -168,7 +168,7 @@ function isNotFoundError(error) {
 // one (OpenAI/Anthropic don't), so this is best-effort and returns null when
 // absent instead of guessing a wait time.
 function extractRetryDelaySeconds(rawMessage) {
-  const match = /retryDelay"?\s*:\s*"?(\d+(?:\.\d+)?)\s*s/i.exec(String(rawMessage || ''));
+  const match = /retryDelay\\*"?\s*:\s*\\*"?(\d+(?:\.\d+)?)\s*s/i.exec(String(rawMessage || ''));
   if (!match) return null;
   const seconds = Number(match[1]);
   return Number.isFinite(seconds) && seconds > 0 ? seconds : null;
@@ -180,14 +180,16 @@ function formatRetryWait(seconds) {
   return `${minutes} minute${minutes === 1 ? '' : 's'}`;
 }
 
-// Google puts its own JSON into the error text of a 400. The person gets one
-// sentence with Google's words, never the JSON.
+// Google puts its own JSON into the error text of a 400, and for a stream its
+// SDK packs that into a second JSON. The person gets one sentence with
+// Google's words, never the JSON.
 function plainGoogleRefusal(error) {
   const status = error && (error.status || error.statusCode);
   const raw = (error && error.message) || '';
   if (status !== 400 || !raw.includes('{')) return '';
-  let message = '';
-  try { message = String(JSON.parse(raw.slice(raw.indexOf('{'), raw.lastIndexOf('}') + 1)).error.message || ''); } catch { /* not Google's JSON */ }
+  const inside = (text) => { try { return String(JSON.parse(text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1)).error.message || ''); } catch { return ''; /* not Google's JSON */ } };
+  let message = inside(raw);
+  message = inside(message) || message;
   message = message.trim().replace(/\.+$/, '');
   if (!message) return '';
   if (/location is not supported/i.test(message)) return 'Google does not offer the Gemini API in your country or region. Choose another provider in Settings.';
