@@ -755,9 +755,19 @@ async function streamAzure({ apiKey, model, system, turns, imageDataUrl, maxToke
   return settleAnswer(answer.finish(finish, { cutShort: !!(signal && signal.aborted) }), onToken, lengthCut);
 }
 
-async function streamAnthropic({ apiKey, model, system, turns, imageDataUrl, maxTokens, onToken, lengthCut, signal }) {
+async function streamAnthropic({ apiKey, model, system, turns, imageDataUrl, maxTokens, onToken, onActivity, lengthCut, signal }) {
   const Anthropic = require('@anthropic-ai/sdk');
-  const client = new Anthropic({ apiKey });
+  // Claude 5 thinks and sends no text of it, only "ping" events, and the SDK
+  // hides those. So every piece of the stream counts as a sign of life.
+  let thinking = false;
+  const alive = () => { try { if (typeof onActivity === 'function') onActivity(thinking ? 'thinking' : 'other'); } catch { /* a watchdog hook must never break the answer */ } };
+  const watchedFetch = async (input, init) => {
+    const res = await fetch(input, init);
+    if (!res.ok || !res.body) return res;
+    const watch = new TransformStream({ transform(piece, controller) { alive(); controller.enqueue(piece); } });
+    return new Response(res.body.pipeThrough(watch), { status: res.status, statusText: res.statusText, headers: res.headers });
+  };
+  const client = new Anthropic({ apiKey, fetch: watchedFetch });
   const messages = turns.map((t, i) => {
     const last = i === turns.length - 1;
     if (last && imageDataUrl && t.role === 'user') {
@@ -777,6 +787,7 @@ async function streamAnthropic({ apiKey, model, system, turns, imageDataUrl, max
   let stop = '';
   let ended = false;
   for await (const ev of stream) {
+    if (ev.type === 'content_block_start') { thinking = !!ev.content_block && ev.content_block.type === 'thinking'; alive(); }
     if (ev.type === 'content_block_delta' && ev.delta && ev.delta.type === 'text_delta') answer.add(ev.delta.text);
     else if (ev.type === 'message_delta' && ev.delta && ev.delta.stop_reason) stop = ev.delta.stop_reason;
     else if (ev.type === 'message_stop') ended = true;
@@ -997,9 +1008,9 @@ function ownKeyOutputCap(visibleTokens, { provider, model, smart, hasImage, thin
 // "This model's maximum context length is 4096 tokens ..." (vLLM, 400; it can
 // send that outside "error", and the SDK then says "status code (no body)").
 const ROOM_REFUSED_RE = /tokens per minute|\bTPM\b|request too large|can only afford|max_(?:completion_)?tokens|context (?:length|window)|status code \(no body\)/i;
-function isRoomRefusal(error) {
+function isRoomRefusal(error, provider) {
   const status = error && (error.status || error.statusCode);
-  if (status === 429) return true;
+  if (status === 429) return provider !== 'anthropic'; // its SDK has waited and asked two times more already
   return [400, 402, 413, 422].includes(status) && ROOM_REFUSED_RE.test(error.message || '');
 }
 
@@ -1045,7 +1056,8 @@ function publikVisionModel(settings, fastOrSmartModel) {
 const MAX_WAITS = 2;
 const MAX_WAIT_SECONDS = 20; // under main.js's 25 s watchdog
 function namedWaitSeconds(error) {
-  if ((error && error.status) !== 429) return 0;
+  // A used-up day also comes with a short wait, but no wait of this size helps.
+  if ((error && error.status) !== 429 || /PerDay/i.test(error.message || '')) return 0;
   const seconds = extractRetryDelaySeconds(error.message);
   return seconds && seconds <= MAX_WAIT_SECONDS ? seconds : 0;
 }
@@ -1185,7 +1197,7 @@ function createLLM(settings) {
           return true;
         }
         const bothNamesRefused = fieldChanged && isTokenFieldRefusal(error, args.useMaxCompletionTokens ? 'max_completion_tokens' : 'max_tokens');
-        if (!askedForMore && args.maxTokens > visibleTokens && !bothNamesRefused && isRoomRefusal(error)) {
+        if (!askedForMore && args.maxTokens > visibleTokens && !bothNamesRefused && isRoomRefusal(error, provider)) {
           args.maxTokens = visibleTokens;
           return true;
         }
@@ -1203,6 +1215,8 @@ function createLLM(settings) {
         err.kind = status ? `http_${status}` : (error && (error.code || error.name)) || null;
         return err;
       };
+      // Why the answer takes longer. A notice must never break the answer.
+      const say = (message) => { try { if (typeof args.onAskAgain === 'function') args.onAskAgain({ message }); } catch { /* only a notice */ } };
       let waits = 0;
       let askedForMore = false; // the request with more room is the last one, whatever it brings
       const answer = async () => {
@@ -1214,9 +1228,12 @@ function createLLM(settings) {
             const seconds = provider === 'gemini' && !wrote && waits < MAX_WAITS ? namedWaitSeconds(error) : 0;
             if (!seconds) throw error;
             waits += 1;
+            say(`${normalizeProviderName(provider)} asks cue to wait: too many requests. cue asks again in ${formatRetryWait(seconds)}.`);
             if (typeof args.onActivity === 'function') args.onActivity('thinking');
             await pause(seconds * 1000, args.signal);
             if (args.signal && args.signal.aborted) throw error;
+            // The watchdog starts again: the wait is not the model's time.
+            if (typeof args.onActivity === 'function') args.onActivity('thinking');
           }
         }
       };
@@ -1237,8 +1254,10 @@ function createLLM(settings) {
         // Text is on the screen: only a caller that can clear it gets a second try.
         if (!String(first).endsWith(LENGTH_CUT_NOTE) || typeof args.onRestart !== 'function' || longEnough(first) || !canGrow()) return first;
         grow();
-        const shown = args.onToken;
-        args.onToken = () => { if (typeof args.onActivity === 'function') args.onActivity('other'); };
+        say('The answer was cut at its length limit. cue asks one more time for the whole answer.');
+        const { onToken: shown, onActivity } = args;
+        args.onActivity = () => { if (typeof onActivity === 'function') onActivity('again'); };
+        args.onToken = args.onActivity;
         try {
           const second = await answer();
           const cut = Object.values(CUT_NOTES).some((note) => second.endsWith(note));

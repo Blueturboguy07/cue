@@ -1240,7 +1240,8 @@ async function runFeature(mode, userText) {
     const noteActivity = (kind) => {
       if (streamSettled) return;
       rearm();
-      if (kind === 'thinking' && !answerStarted && Date.now() - thinkingSentAt >= THINKING_PING_MS) {
+      // 'again': a cut answer is on the screen while cue asks for the whole one.
+      if ((kind === 'again' || (kind === 'thinking' && !answerStarted)) && Date.now() - thinkingSentAt >= THINKING_PING_MS) {
         thinkingSentAt = Date.now();
         send('llm:thinking', {});
       }
@@ -1253,6 +1254,7 @@ async function runFeature(mode, userText) {
           imageDataUrl,
           onToken: (t) => { if (streamSettled) return; answerStarted = true; answerText += t; rearm(); send('llm:token', { text: t }); },
           onActivity: noteActivity,
+          onAskAgain: ({ message }) => { if (streamSettled) return; send('status', { message }); recordEvent({ level: 'info', event: 'llm_asked_again', msg: message, frame: 'runFeature', context: { mode, provider: settings.provider } }); },
           onRestart: () => { if (streamSettled) return; answerText = ''; send('llm:restart', {}); },
           // "Solve what's on screen" is nothing without the picture, and so is
           // Assist before anything was heard: an answer would be invented.

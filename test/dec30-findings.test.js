@@ -49,6 +49,15 @@ test('a cut answer is replaced by the whole one', async () => {
   assert.equal(shown, 'half and the rest');
 });
 
+test('while cue asks for the whole answer it says so, and every piece is a sign of life', async () => {
+  const kinds = [];
+  let said = '';
+  await run(openai, [[chunk('half', 'length')], [chunk('half and '), chunk('the rest', 'stop')]],
+    { onRestart: () => {}, onActivity: (kind) => kinds.push(kind), onAskAgain: ({ message }) => { said = message; } });
+  assert.match(said, /asks one more time for the whole answer/);
+  assert.ok(kinds.filter((kind) => kind === 'again').length >= 2);
+});
+
 test('a cut answer stays when the second request fails, and there is no third', async () => {
   let shown = '';
   const text = await run(openai, [[chunk('half', 'length')], httpError(402, 'no money')],
