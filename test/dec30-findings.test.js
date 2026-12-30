@@ -107,6 +107,12 @@ test('a Claude 5 model gets room to think, an older Claude keeps the plain cap',
   assert.equal(calls[0].max_tokens, 700);
 });
 
+test('the Smart Claude model that Anthropic closed on Nov 30 2026 is replaced, also in saved settings', () => {
+  const model = (smart) => createLLM({ provider: 'anthropic', smart: true, apiKeys: { anthropic: 'k' }, models: { anthropic: { smart } } }).model;
+  for (const closed of ['claude-sonnet-4-5-20250929', 'claude-sonnet-4-5', 'claude-sonnet-4-20250514', 'claude-opus-4-1-20250805']) assert.equal(model(closed), 'claude-sonnet-5-6');
+  for (const live of ['claude-sonnet-4-6', 'claude-opus-4-5-20251101', 'claude-opus-4-8', 'claude-haiku-4-5-20251001', 'claude-opus-5-6']) assert.equal(model(live), live);
+});
+
 test("Google's 400 text is a plain sentence", async () => {
   const raw = '{"error":{"code":400,"message":"User location is not supported for the API use.","status":"FAILED_PRECONDITION"}}';
   await assert.rejects(run(gemini, [httpError(400, raw)]), { message: 'Google does not offer the Gemini API in your country or region. Choose another provider in Settings.' });

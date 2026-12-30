@@ -455,13 +455,13 @@ test('B3: Gemini gets its extra thinking room once, not twice (fast, smart, and 
   });
 });
 
-test('B3: Anthropic output limits and request shape are unchanged', async () => {
+test('B3: Anthropic: Haiku 4.5 keeps the plain cap, Sonnet 5.6 (it always thinks) gets room; the request shape is unchanged', async () => {
   await withLocalServer(sendProtocolOk, async ({ origin, requests }) => {
     const scenarios = [
       { smart: false, hasImage: false, expectedMax: 700, model: CURRENT_ANTHROPIC_DEFAULT_FAST },
       { smart: false, hasImage: true, expectedMax: 700, model: CURRENT_ANTHROPIC_DEFAULT_FAST },
-      { smart: true, hasImage: false, expectedMax: 1400, model: CURRENT_ANTHROPIC_DEFAULT_SMART },
-      { smart: true, hasImage: true, expectedMax: 1400, model: CURRENT_ANTHROPIC_DEFAULT_SMART }
+      { smart: true, hasImage: false, expectedMax: 1400 + 4096, model: CURRENT_ANTHROPIC_DEFAULT_SMART },
+      { smart: true, hasImage: true, expectedMax: 1400 + 4096, model: CURRENT_ANTHROPIC_DEFAULT_SMART }
     ];
 
     for (const sc of scenarios) {

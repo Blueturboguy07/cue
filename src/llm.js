@@ -24,10 +24,10 @@ const GEMINI_TRANSCRIBE_LIVE_MODEL = 'gemini-3.5-transcribe-live';
 // claude-3-5-haiku-latest / claude-3-5-sonnet-latest were retired by Anthropic
 // (confirmed absent from GET https://api.anthropic.com/v1/models as of Sep 19
 // 2026 — every claude-2.x and claude-3.x id 404s with not_found_error).
-// claude-haiku-4-5-20251001 / claude-sonnet-4-5-20250929 are current and were
-// live-verified with a real request before shipping this default.
+// Anthropic closed claude-sonnet-4-5 on Nov 30 2026 and names claude-sonnet-5-6
+// as its replacement (platform.claude.com/docs/en/about-claude/model-deprecations).
 const CURRENT_ANTHROPIC_DEFAULT_FAST = 'claude-haiku-4-5-20251001';
-const CURRENT_ANTHROPIC_DEFAULT_SMART = 'claude-sonnet-4-5-20250929';
+const CURRENT_ANTHROPIC_DEFAULT_SMART = 'claude-sonnet-5-6';
 // Groq shut down cue's two old defaults on 2026-08-16 for free and developer
 // keys (console.groq.com/docs/deprecations). qwen/qwen3.8-27b is open to free
 // keys and reads pictures: cue sends the screen with every typed question.
@@ -77,7 +77,8 @@ function resolveGeminiModel(settings) {
 // claude-3-5-haiku-latest/claude-3-5-sonnet-latest were the shipped defaults
 // (store.js's DEFAULTS.models.anthropic, before this fix) gets migrated to a
 // live model on next read instead of permanently re-hitting the same 404.
-const DEAD_ANTHROPIC_MODEL_RE = /^claude-(2(?:\.\d+)?(?:-|$)|3-)/i;
+// The same for the closed Sonnet 4, Sonnet 4.5, Opus 4 and Opus 4.1.
+const DEAD_ANTHROPIC_MODEL_RE = /^claude-(?:2(?:\.\d+)?(?:-|$)|3-|(?:sonnet-4(?:-[05])?|opus-4(?:-[01])?)(?:-20\d{6})?$)/i;
 
 // Same story for DeepSeek's retired chat/reasoner aliases — map each to its
 // closest current replacement rather than collapsing both to one default.
