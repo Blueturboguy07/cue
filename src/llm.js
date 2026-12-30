@@ -179,6 +179,20 @@ function formatRetryWait(seconds) {
   return `${minutes} minute${minutes === 1 ? '' : 's'}`;
 }
 
+// Google puts its own JSON into the error text of a 400. The person gets one
+// sentence with Google's words, never the JSON.
+function plainGoogleRefusal(error) {
+  const status = error && (error.status || error.statusCode);
+  const raw = (error && error.message) || '';
+  if (status !== 400 || !raw.includes('{')) return '';
+  let message = '';
+  try { message = String(JSON.parse(raw.slice(raw.indexOf('{'), raw.lastIndexOf('}') + 1)).error.message || ''); } catch { /* not Google's JSON */ }
+  message = message.trim().replace(/\.+$/, '');
+  if (!message) return '';
+  if (/location is not supported/i.test(message)) return 'Google does not offer the Gemini API in your country or region. Choose another provider in Settings.';
+  return `Google did not accept this request: ${message}.`;
+}
+
 // Structured errors for publik so main.js can offer a button, not just a sentence.
 function publikError(message, action) {
   const e = new Error(message);
@@ -251,7 +265,7 @@ function formatProviderErrorMessage(error, provider, model, { hasPicture = true 
     return unsupportedImageMessage(provider, model);
   }
 
-  return rawMessage || 'Unknown LLM error.';
+  return (provider === 'gemini' && plainGoogleRefusal(error)) || rawMessage || 'Unknown LLM error.';
 }
 
 function sanitizeTurns(turns) {
@@ -916,8 +930,8 @@ function publikOutputCap(visibleTokens, model) {
 //   Gemini 3 and 4, Claude 5 and Grok 4 models think when the request has no
 //   reasoning field (openrouter.ai/api/v1/models, "reasoning", 2026-12-28).
 //   Not grok-4.20 and not Gemini 2.5 Flash Lite and Image, or Gemini 1 and 2.0.
-// - anthropic: thinking is off by default when no thinking object is sent, so
-//   cue's Anthropic calls spend 0 thinking tokens and keep the visible cap.
+// - anthropic: up to Claude 4, thinking is off when no thinking object is sent.
+//   Claude 5 models think without it, inside max_tokens.
 // - gemini: already handled by geminiGenerationConfig (maxOutputTokens).
 // - ollama: streamOllama omits num_predict, so cue does not cap local reasoning.
 // Ordinary non-thinking models keep their exact visible cap so short answers
@@ -948,8 +962,9 @@ const GROQ_QUIET_MODEL_RE = /^qwen-?3\.8/i;
 function isThinkingModel(provider, model) {
   if (provider === PUBLIK_PROVIDER) return true;
   if (provider === 'gemini') return true;
-  if (provider === 'anthropic' || provider === 'ollama') return false;
+  if (provider === 'ollama') return false;
   const bare = bareModelId(model);
+  if (provider === 'anthropic') return /^claude-(?:[a-z]+-)?[5-9](?:[-.]|$)/.test(bare);
   if (!bare) return false;
   if (provider === 'groq' && GROQ_QUIET_MODEL_RE.test(bare)) return false;
   if (NON_THINKING_VARIANT_RE.test(bare)) return false;
@@ -960,8 +975,8 @@ function isThinkingModel(provider, model) {
 
 // A free Groq key has 8,000 tokens a minute on every thinking model
 // (console.groq.com/docs/rate-limits): there the smaller room is used always.
-function ownKeyOutputCap(visibleTokens, { provider, model, smart, hasImage }) {
-  if (!isThinkingModel(provider, model)) return visibleTokens;
+function ownKeyOutputCap(visibleTokens, { provider, model, smart, hasImage, thinks }) {
+  if (!thinks && !isThinkingModel(provider, model)) return visibleTokens;
   const room = (smart || hasImage) && provider !== 'groq' ? PUBLIK_THINKING_HEADROOM.smart : PUBLIK_THINKING_HEADROOM.fast;
   return visibleTokens + room;
 }
@@ -984,6 +999,10 @@ function isRoomRefusal(error) {
 // sends max_tokens, and changes the field when the server's error names it. The
 // answer is kept for this address and model until cue quits.
 const customCompletionCap = new Map();
+// An own name can hide a thinking model (gpt-5 as an Azure deployment or a
+// server's alias). Once it shows itself it gets room to think until cue quits:
+// its server asks for max_completion_tokens, or its answer is all thinking.
+const learnedThinking = new Set();
 const REFUSED_FIELD_RE = /unsupported|not supported|unrecognized|unknown|unexpected|not permitted|not allowed/i;
 function isTokenFieldRefusal(error, field) {
   const status = error && (error.status || error.statusCode);
@@ -1010,6 +1029,23 @@ function publikVisionModel(settings, fastOrSmartModel) {
   const fast = String(tierModels.fast || '').trim();
   if (fast && !publik.TIER_NAMES.includes(fast)) return fastOrSmartModel;
   return String(tierModels.smart || '').trim() || publik.DEFAULT_MODELS.smart;
+}
+
+// Gemini's SDK does not repeat a 429 by itself (the OpenAI and Anthropic SDKs
+// do). Its error names the wait; a long one is told to the person instead.
+const MAX_WAITS = 2;
+const MAX_WAIT_SECONDS = 20; // under main.js's 25 s watchdog
+function namedWaitSeconds(error) {
+  if ((error && error.status) !== 429) return 0;
+  const seconds = extractRetryDelaySeconds(error.message);
+  return seconds && seconds <= MAX_WAIT_SECONDS ? seconds : 0;
+}
+function pause(ms, signal) {
+  return new Promise((resolve) => {
+    const done = () => { clearTimeout(timer); resolve(); };
+    const timer = setTimeout(done, ms);
+    if (signal) signal.addEventListener('abort', done, { once: true });
+  });
 }
 
 function createLLM(settings) {
@@ -1096,7 +1132,7 @@ function createLLM(settings) {
       const setCap = () => {
         if (provider === PUBLIK_PROVIDER) args.maxTokens = publikOutputCap(visibleTokens, useModel);
         else if (provider !== 'gemini') {
-          args.maxTokens = ownKeyOutputCap(visibleTokens, { provider, model: useModel, smart: !!settings.smart, hasImage: !!args.imageDataUrl });
+          args.maxTokens = ownKeyOutputCap(visibleTokens, { provider, model: useModel, smart: !!settings.smart, hasImage: !!args.imageDataUrl, thinks: learnedThinking.has(thinkKey) });
         }
       };
       // Own keys: the request carries no publik-only fields.
@@ -1104,6 +1140,7 @@ function createLLM(settings) {
       else delete args.watchDone;
       if (provider === 'openai' && usesMaxCompletionTokens(provider, useModel)) args.useMaxCompletionTokens = true;
       const capKey = provider === CUSTOM_PROVIDER ? JSON.stringify([baseURL, useModel]) : '';
+      const thinkKey = JSON.stringify([provider, baseURL || endpoint, useModel]);
       if (capKey) args.useMaxCompletionTokens = customCompletionCap.get(capKey) === true;
       let fieldChanged = false;
       const leavePictureOut = () => {
@@ -1135,9 +1172,11 @@ function createLLM(settings) {
           fieldChanged = true;
           args.useMaxCompletionTokens = !args.useMaxCompletionTokens;
           customCompletionCap.set(capKey, args.useMaxCompletionTokens);
+          if (args.useMaxCompletionTokens) { learnedThinking.add(thinkKey); setCap(); }
           return true;
         }
-        if (args.maxTokens > visibleTokens && isRoomRefusal(error)) {
+        const bothNamesRefused = fieldChanged && isTokenFieldRefusal(error, args.useMaxCompletionTokens ? 'max_completion_tokens' : 'max_tokens');
+        if (args.maxTokens > visibleTokens && !bothNamesRefused && isRoomRefusal(error)) {
           args.maxTokens = visibleTokens;
           return true;
         }
@@ -1155,17 +1194,54 @@ function createLLM(settings) {
         err.kind = status ? `http_${status}` : (error && (error.code || error.name)) || null;
         return err;
       };
+      let waits = 0;
       const answer = async () => {
         for (;;) {
           try {
             return await streamWith(provider, { ...args, extraRoom: provider !== PUBLIK_PROVIDER && args.maxTokens > visibleTokens }, minimaxRegion);
           } catch (error) {
-            if (!canAskAgain(error)) throw error;
+            if (canAskAgain(error)) continue;
+            const seconds = provider === 'gemini' && !wrote && waits < MAX_WAITS ? namedWaitSeconds(error) : 0;
+            if (!seconds) throw error;
+            waits += 1;
+            if (typeof args.onActivity === 'function') args.onActivity('thinking');
+            await pause(seconds * 1000, args.signal);
+            if (args.signal && args.signal.aborted) throw error;
           }
         }
       };
+      // An answer that reached the length limit is asked once more with more
+      // room. Slide captions and meeting notes (lengthCut) are cut on purpose.
+      const answerWithRoom = async () => {
+        const canGrow = () => provider !== 'ollama' && !args.lengthCut && !(args.signal && args.signal.aborted);
+        const grow = () => { args.maxTokens += PUBLIK_THINKING_HEADROOM.smart; };
+        let first;
+        try {
+          first = await answer();
+        } catch (error) {
+          if (!(error && error.emptyAnswer && error.stopKind === 'length' && canGrow())) throw error;
+          learnedThinking.add(thinkKey);
+          grow();
+          try { return await answer(); } catch (again) { throw again.emptyAnswer ? again : error; }
+        }
+        // Text is on the screen: only a caller that can clear it gets a second try.
+        if (!String(first).endsWith(LENGTH_CUT_NOTE) || typeof args.onRestart !== 'function' || !canGrow()) return first;
+        grow();
+        const shown = args.onToken;
+        args.onToken = () => { if (typeof args.onActivity === 'function') args.onActivity('other'); };
+        try {
+          const second = await answer();
+          const cut = Object.values(CUT_NOTES).some((note) => second.endsWith(note));
+          if (cut && second.length <= first.length) return first;
+          args.onRestart();
+          shown(second);
+          return second;
+        } catch {
+          return first; // the first answer stays, with its note
+        }
+      };
       try {
-        return await answer();
+        return await answerWithRoom();
       } catch (error) {
         const retryModel = provider === PUBLIK_PROVIDER ? publikRefusalRetryModel(error, useModel, settings, !!args.imageDataUrl) : '';
         if (!retryModel || (args.signal && args.signal.aborted)) throw wrap(error, useModel);
@@ -1224,6 +1300,7 @@ function publikRefusalRetryModel(error, model, settings, hasImage) {
 module.exports = {
   createLLM,
   formatProviderErrorMessage,
+  plainGoogleRefusal,
   isAuthError,
   normalizeProviderName,
   isQuotaError,

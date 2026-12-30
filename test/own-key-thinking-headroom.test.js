@@ -493,7 +493,7 @@ test('B3: Anthropic output limits and request shape are unchanged', async () => 
 
 // ---- B4: length stop with no text -> 1 request + "whole length limit" msg ---
 
-test('B4: an own-key answer ending for length with no text makes 1 request and shows the "whole length limit" message', async () => {
+test('B4: an own-key answer ending for length with no text is asked once more, then shows the "whole length limit" message', async () => {
   await withLocalServer((req, res) => {
     if (req.url.includes('/messages')) {
       res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
@@ -538,7 +538,7 @@ test('B4: an own-key answer ending for length with no text makes 1 request and s
         caught = err;
       }
 
-      assert.equal(requests.length - before, 1, `B4 violated: ${c.provider}/${c.model} must make exactly 1 request`);
+      assert.equal(requests.length - before, 2, `B4 violated: ${c.provider}/${c.model} must make exactly 2 requests`);
       assert.ok(caught instanceof Error, `B4 violated: ${c.provider}/${c.model} must throw on empty length stop`);
       assert.match(
         caught.message,

@@ -61,8 +61,10 @@ test('1925d51e: a model that does not think keeps the plain cap', () => {
   for (const model of PLAIN) assert.equal(isThinkingModel('custom', model), false, model);
 });
 
-test('1925d51e: the text for an empty answer also helps when asking again cannot', async () => {
-  await serve(async (ask) => {
-    await assert.rejects(ask('a-lab/new-model'), (e) => e.message === LENGTH_EMPTY_MESSAGE && /choose another model in Settings/.test(e.message));
+test('1925d51e: an unknown name that thinks gets its answer on the second try; the empty-answer text still helps', async () => {
+  await serve(async (ask, bodies) => {
+    assert.equal(await ask('a-lab/new-model'), 'A whole answer.');
+    assert.equal(bodies.length, 2);
   });
+  assert.match(LENGTH_EMPTY_MESSAGE, /choose another model in Settings/);
 });

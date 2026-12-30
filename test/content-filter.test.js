@@ -222,7 +222,7 @@ test('any split of the stream into deltas gives the same shown text', () => {
 test('the length behavior stays: a cut answer gets the length note, an all-thinking one the length message', async () => {
   replies = [[text('A long answer'), finish('length')]];
   assert.equal((await ask(publikSettings())).result, 'A long answer' + LENGTH_CUT_NOTE);
-  replies = [[finish('length')]];
+  replies = [[finish('length')], [finish('length')]];
   assert.equal((await ask(publikSettings())).error.message, LENGTH_EMPTY_MESSAGE);
 });
 
@@ -306,11 +306,11 @@ test('an own OpenAI key refused: no retry on publik', async () => {
   assert.equal(requests.length, 1);
 });
 
-test('a length-empty publik-balanced answer is not retried (the retry is for the safety filter only)', async () => {
-  replies = [[finish('length')]];
+test('a length-empty publik-balanced answer is asked once more with more room, on the same tier', async () => {
+  replies = [[finish('length')], [finish('length')]];
   const { error } = await ask(publikSettings({ smart: true }));
   assert.equal(error.message, LENGTH_EMPTY_MESSAGE);
-  assert.equal(requests.length, 1);
+  assert.equal(requests.length, 2);
 });
 
 // ---- Anthropic path: stop_reason ---------------------------------------------
