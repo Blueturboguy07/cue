@@ -868,6 +868,11 @@
       showStatus('Meeting audio is off: cue hears only your microphone, not the other people in the call. While it is on, macOS shows its screen-recording indicator.', turnOn);
       return;
     }
+    // Linux gets no sound of the call this way, so do not ask for a screen share (issue 58).
+    if (isLinux) {
+      showStatus('On Linux, cue hears your microphone only. It does not get the sound of the other people in the call.');
+      return;
+    }
     sysStarting = true;
     if (!navigator.mediaDevices || typeof navigator.mediaDevices.getDisplayMedia !== 'function') {
       cue.log('system audio unavailable: getDisplayMedia not supported');
@@ -1356,6 +1361,12 @@
   cue.on('llm:thinking', () => {
     showThinking();
     onAnswerActivity(); // a long think is not a lost answer: keep the failsafe away
+  });
+  // A cut answer is asked again with more room: the whole one takes its place.
+  cue.on('llm:restart', () => {
+    if (!aiEl) return;
+    aiEl.dataset.raw = '';
+    aiEl.querySelectorAll('.w').forEach((word) => word.remove());
   });
   cue.on('llm:token', ({ text }) => {
     appendToken(text);

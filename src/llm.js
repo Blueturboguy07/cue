@@ -24,10 +24,10 @@ const GEMINI_TRANSCRIBE_LIVE_MODEL = 'gemini-3.5-transcribe-live';
 // claude-3-5-haiku-latest / claude-3-5-sonnet-latest were retired by Anthropic
 // (confirmed absent from GET https://api.anthropic.com/v1/models as of Sep 19
 // 2026 — every claude-2.x and claude-3.x id 404s with not_found_error).
-// claude-haiku-4-5-20251001 / claude-sonnet-4-5-20250929 are current and were
-// live-verified with a real request before shipping this default.
+// Anthropic closed claude-sonnet-4-5 on Nov 30 2026 and names claude-sonnet-5-6
+// as its replacement (platform.claude.com/docs/en/about-claude/model-deprecations).
 const CURRENT_ANTHROPIC_DEFAULT_FAST = 'claude-haiku-4-5-20251001';
-const CURRENT_ANTHROPIC_DEFAULT_SMART = 'claude-sonnet-4-5-20250929';
+const CURRENT_ANTHROPIC_DEFAULT_SMART = 'claude-sonnet-5-6';
 // Groq shut down cue's two old defaults on 2026-08-16 for free and developer
 // keys (console.groq.com/docs/deprecations). qwen/qwen3.8-27b is open to free
 // keys and reads pictures: cue sends the screen with every typed question.
@@ -77,7 +77,8 @@ function resolveGeminiModel(settings) {
 // claude-3-5-haiku-latest/claude-3-5-sonnet-latest were the shipped defaults
 // (store.js's DEFAULTS.models.anthropic, before this fix) gets migrated to a
 // live model on next read instead of permanently re-hitting the same 404.
-const DEAD_ANTHROPIC_MODEL_RE = /^claude-(2(?:\.\d+)?(?:-|$)|3-)/i;
+// The same for the closed Sonnet 4, Sonnet 4.5, Opus 4 and Opus 4.1.
+const DEAD_ANTHROPIC_MODEL_RE = /^claude-(?:2(?:\.\d+)?(?:-|$)|3-|(?:sonnet-4(?:-[05])?|opus-4(?:-[01])?)(?:-20\d{6})?$)/i;
 
 // Same story for DeepSeek's retired chat/reasoner aliases — map each to its
 // closest current replacement rather than collapsing both to one default.
@@ -167,7 +168,7 @@ function isNotFoundError(error) {
 // one (OpenAI/Anthropic don't), so this is best-effort and returns null when
 // absent instead of guessing a wait time.
 function extractRetryDelaySeconds(rawMessage) {
-  const match = /retryDelay"?\s*:\s*"?(\d+(?:\.\d+)?)\s*s/i.exec(String(rawMessage || ''));
+  const match = /retryDelay\\*"?\s*:\s*\\*"?(\d+(?:\.\d+)?)\s*s/i.exec(String(rawMessage || ''));
   if (!match) return null;
   const seconds = Number(match[1]);
   return Number.isFinite(seconds) && seconds > 0 ? seconds : null;
@@ -177,6 +178,22 @@ function formatRetryWait(seconds) {
   if (seconds < 60) return `${Math.ceil(seconds)}s`;
   const minutes = Math.round(seconds / 60);
   return `${minutes} minute${minutes === 1 ? '' : 's'}`;
+}
+
+// Google puts its own JSON into the error text of a 400, and for a stream its
+// SDK packs that into a second JSON. The person gets one sentence with
+// Google's words, never the JSON.
+function plainGoogleRefusal(error) {
+  const status = error && (error.status || error.statusCode);
+  const raw = (error && error.message) || '';
+  if (status !== 400 || !raw.includes('{')) return '';
+  const inside = (text) => { try { return String(JSON.parse(text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1)).error.message || ''); } catch { return ''; /* not Google's JSON */ } };
+  let message = inside(raw);
+  message = inside(message) || message;
+  message = message.trim().replace(/\.+$/, '');
+  if (!message) return '';
+  if (/location is not supported/i.test(message)) return 'Google does not offer the Gemini API in your country or region. Choose another provider in Settings.';
+  return `Google did not accept this request: ${message}.`;
 }
 
 // Structured errors for publik so main.js can offer a button, not just a sentence.
@@ -251,7 +268,7 @@ function formatProviderErrorMessage(error, provider, model, { hasPicture = true 
     return unsupportedImageMessage(provider, model);
   }
 
-  return rawMessage || 'Unknown LLM error.';
+  return (provider === 'gemini' && plainGoogleRefusal(error)) || rawMessage || 'Unknown LLM error.';
 }
 
 function sanitizeTurns(turns) {
@@ -574,6 +591,15 @@ function settleAnswer(answer, onToken, lengthCut) {
   return text + note;
 }
 
+// Smart plans 1,400 tokens, cue's longest answer. A cut answer of that length
+// is long enough: it keeps its note, and cue does not pay for it again. One
+// token is about 3 characters or more, or one Chinese, Japanese or Korean one.
+const LONG_ENOUGH_TOKENS = 1400;
+function longEnough(text) {
+  const wide = (text.match(/[\u3000-\u30ff\u3400-\u9fff\uac00-\ud7af\uff00-\uffef]/g) || []).length;
+  return wide + (text.length - wide) / 3 >= LONG_ENOUGH_TOKENS;
+}
+
 // A cut caption ends without a dangling space, comma, colon or dash.
 function trimCut(text) {
   return String(text).replace(/[\s,;:\-\u2013\u2014]+$/u, '');
@@ -732,9 +758,19 @@ async function streamAzure({ apiKey, model, system, turns, imageDataUrl, maxToke
   return settleAnswer(answer.finish(finish, { cutShort: !!(signal && signal.aborted) }), onToken, lengthCut);
 }
 
-async function streamAnthropic({ apiKey, model, system, turns, imageDataUrl, maxTokens, onToken, lengthCut, signal }) {
+async function streamAnthropic({ apiKey, model, system, turns, imageDataUrl, maxTokens, onToken, onActivity, lengthCut, signal }) {
   const Anthropic = require('@anthropic-ai/sdk');
-  const client = new Anthropic({ apiKey });
+  // Claude 5 thinks and sends no text of it, only "ping" events, and the SDK
+  // hides those. So every piece of the stream counts as a sign of life.
+  let thinking = false;
+  const alive = () => { try { if (typeof onActivity === 'function') onActivity(thinking ? 'thinking' : 'other'); } catch { /* a watchdog hook must never break the answer */ } };
+  const watchedFetch = async (input, init) => {
+    const res = await fetch(input, init);
+    if (!res.ok || !res.body) return res;
+    const watch = new TransformStream({ transform(piece, controller) { alive(); controller.enqueue(piece); } });
+    return new Response(res.body.pipeThrough(watch), { status: res.status, statusText: res.statusText, headers: res.headers });
+  };
+  const client = new Anthropic({ apiKey, fetch: watchedFetch });
   const messages = turns.map((t, i) => {
     const last = i === turns.length - 1;
     if (last && imageDataUrl && t.role === 'user') {
@@ -754,6 +790,7 @@ async function streamAnthropic({ apiKey, model, system, turns, imageDataUrl, max
   let stop = '';
   let ended = false;
   for await (const ev of stream) {
+    if (ev.type === 'content_block_start') { thinking = !!ev.content_block && ev.content_block.type === 'thinking'; alive(); }
     if (ev.type === 'content_block_delta' && ev.delta && ev.delta.type === 'text_delta') answer.add(ev.delta.text);
     else if (ev.type === 'message_delta' && ev.delta && ev.delta.stop_reason) stop = ev.delta.stop_reason;
     else if (ev.type === 'message_stop') ended = true;
@@ -916,8 +953,8 @@ function publikOutputCap(visibleTokens, model) {
 //   Gemini 3 and 4, Claude 5 and Grok 4 models think when the request has no
 //   reasoning field (openrouter.ai/api/v1/models, "reasoning", 2026-12-28).
 //   Not grok-4.20 and not Gemini 2.5 Flash Lite and Image, or Gemini 1 and 2.0.
-// - anthropic: thinking is off by default when no thinking object is sent, so
-//   cue's Anthropic calls spend 0 thinking tokens and keep the visible cap.
+// - anthropic: up to Claude 4, thinking is off when no thinking object is sent.
+//   Claude 5 models think without it, inside max_tokens.
 // - gemini: already handled by geminiGenerationConfig (maxOutputTokens).
 // - ollama: streamOllama omits num_predict, so cue does not cap local reasoning.
 // Ordinary non-thinking models keep their exact visible cap so short answers
@@ -948,8 +985,9 @@ const GROQ_QUIET_MODEL_RE = /^qwen-?3\.8/i;
 function isThinkingModel(provider, model) {
   if (provider === PUBLIK_PROVIDER) return true;
   if (provider === 'gemini') return true;
-  if (provider === 'anthropic' || provider === 'ollama') return false;
+  if (provider === 'ollama') return false;
   const bare = bareModelId(model);
+  if (provider === 'anthropic') return /^claude-(?:[a-z]+-)?[5-9](?:[-.]|$)/.test(bare);
   if (!bare) return false;
   if (provider === 'groq' && GROQ_QUIET_MODEL_RE.test(bare)) return false;
   if (NON_THINKING_VARIANT_RE.test(bare)) return false;
@@ -960,8 +998,8 @@ function isThinkingModel(provider, model) {
 
 // A free Groq key has 8,000 tokens a minute on every thinking model
 // (console.groq.com/docs/rate-limits): there the smaller room is used always.
-function ownKeyOutputCap(visibleTokens, { provider, model, smart, hasImage }) {
-  if (!isThinkingModel(provider, model)) return visibleTokens;
+function ownKeyOutputCap(visibleTokens, { provider, model, smart, hasImage, thinks }) {
+  if (!thinks && !isThinkingModel(provider, model)) return visibleTokens;
   const room = (smart || hasImage) && provider !== 'groq' ? PUBLIK_THINKING_HEADROOM.smart : PUBLIK_THINKING_HEADROOM.fast;
   return visibleTokens + room;
 }
@@ -973,9 +1011,9 @@ function ownKeyOutputCap(visibleTokens, { provider, model, smart, hasImage }) {
 // "This model's maximum context length is 4096 tokens ..." (vLLM, 400; it can
 // send that outside "error", and the SDK then says "status code (no body)").
 const ROOM_REFUSED_RE = /tokens per minute|\bTPM\b|request too large|can only afford|max_(?:completion_)?tokens|context (?:length|window)|status code \(no body\)/i;
-function isRoomRefusal(error) {
+function isRoomRefusal(error, provider) {
   const status = error && (error.status || error.statusCode);
-  if (status === 429) return true;
+  if (status === 429) return provider !== 'anthropic'; // its SDK has waited and asked two times more already
   return [400, 402, 413, 422].includes(status) && ROOM_REFUSED_RE.test(error.message || '');
 }
 
@@ -984,6 +1022,10 @@ function isRoomRefusal(error) {
 // sends max_tokens, and changes the field when the server's error names it. The
 // answer is kept for this address and model until cue quits.
 const customCompletionCap = new Map();
+// An own name can hide a thinking model (gpt-5 as an Azure deployment or a
+// server's alias). Once it shows itself it gets room to think until cue quits:
+// its server asks for max_completion_tokens, or its answer is all thinking.
+const learnedThinking = new Set();
 const REFUSED_FIELD_RE = /unsupported|not supported|unrecognized|unknown|unexpected|not permitted|not allowed/i;
 function isTokenFieldRefusal(error, field) {
   const status = error && (error.status || error.statusCode);
@@ -1010,6 +1052,24 @@ function publikVisionModel(settings, fastOrSmartModel) {
   const fast = String(tierModels.fast || '').trim();
   if (fast && !publik.TIER_NAMES.includes(fast)) return fastOrSmartModel;
   return String(tierModels.smart || '').trim() || publik.DEFAULT_MODELS.smart;
+}
+
+// Gemini's SDK does not repeat a 429 by itself (the OpenAI and Anthropic SDKs
+// do). Its error names the wait; a long one is told to the person instead.
+const MAX_WAITS = 2;
+const MAX_WAIT_SECONDS = 20; // under main.js's 25 s watchdog
+function namedWaitSeconds(error) {
+  // A used-up day also comes with a short wait, but no wait of this size helps.
+  if ((error && error.status) !== 429 || /PerDay/i.test(error.message || '')) return 0;
+  const seconds = extractRetryDelaySeconds(error.message);
+  return seconds && seconds <= MAX_WAIT_SECONDS ? seconds : 0;
+}
+function pause(ms, signal) {
+  return new Promise((resolve) => {
+    const done = () => { clearTimeout(timer); resolve(); };
+    const timer = setTimeout(done, ms);
+    if (signal) signal.addEventListener('abort', done, { once: true });
+  });
 }
 
 function createLLM(settings) {
@@ -1096,7 +1156,7 @@ function createLLM(settings) {
       const setCap = () => {
         if (provider === PUBLIK_PROVIDER) args.maxTokens = publikOutputCap(visibleTokens, useModel);
         else if (provider !== 'gemini') {
-          args.maxTokens = ownKeyOutputCap(visibleTokens, { provider, model: useModel, smart: !!settings.smart, hasImage: !!args.imageDataUrl });
+          args.maxTokens = ownKeyOutputCap(visibleTokens, { provider, model: useModel, smart: !!settings.smart, hasImage: !!args.imageDataUrl, thinks: learnedThinking.has(thinkKey) });
         }
       };
       // Own keys: the request carries no publik-only fields.
@@ -1104,6 +1164,7 @@ function createLLM(settings) {
       else delete args.watchDone;
       if (provider === 'openai' && usesMaxCompletionTokens(provider, useModel)) args.useMaxCompletionTokens = true;
       const capKey = provider === CUSTOM_PROVIDER ? JSON.stringify([baseURL, useModel]) : '';
+      const thinkKey = JSON.stringify([provider, baseURL || endpoint, useModel]);
       if (capKey) args.useMaxCompletionTokens = customCompletionCap.get(capKey) === true;
       let fieldChanged = false;
       const leavePictureOut = () => {
@@ -1135,9 +1196,11 @@ function createLLM(settings) {
           fieldChanged = true;
           args.useMaxCompletionTokens = !args.useMaxCompletionTokens;
           customCompletionCap.set(capKey, args.useMaxCompletionTokens);
+          if (args.useMaxCompletionTokens) { learnedThinking.add(thinkKey); setCap(); }
           return true;
         }
-        if (args.maxTokens > visibleTokens && isRoomRefusal(error)) {
+        const bothNamesRefused = fieldChanged && isTokenFieldRefusal(error, args.useMaxCompletionTokens ? 'max_completion_tokens' : 'max_tokens');
+        if (!askedForMore && args.maxTokens > visibleTokens && !bothNamesRefused && isRoomRefusal(error, provider)) {
           args.maxTokens = visibleTokens;
           return true;
         }
@@ -1155,19 +1218,64 @@ function createLLM(settings) {
         err.kind = status ? `http_${status}` : (error && (error.code || error.name)) || null;
         return err;
       };
+      // Why the answer takes longer. A notice must never break the answer.
+      const say = (message) => { try { if (typeof args.onAskAgain === 'function') args.onAskAgain({ message }); } catch { /* only a notice */ } };
+      let waits = 0;
+      let askedForMore = false; // the request with more room is the last one, whatever it brings
       const answer = async () => {
         for (;;) {
           try {
             return await streamWith(provider, { ...args, extraRoom: provider !== PUBLIK_PROVIDER && args.maxTokens > visibleTokens }, minimaxRegion);
           } catch (error) {
-            if (!canAskAgain(error)) throw error;
+            if (canAskAgain(error)) continue;
+            const seconds = provider === 'gemini' && !wrote && waits < MAX_WAITS ? namedWaitSeconds(error) : 0;
+            if (!seconds) throw error;
+            waits += 1;
+            say(`${normalizeProviderName(provider)} asks cue to wait: too many requests. cue asks again in ${formatRetryWait(seconds)}.`);
+            if (typeof args.onActivity === 'function') args.onActivity('thinking');
+            await pause(seconds * 1000, args.signal);
+            if (args.signal && args.signal.aborted) throw error;
+            // The watchdog starts again: the wait is not the model's time.
+            if (typeof args.onActivity === 'function') args.onActivity('thinking');
           }
         }
       };
+      // An answer that reached the length limit is asked once more with more
+      // room. Slide captions and meeting notes (lengthCut) are cut on purpose.
+      const answerWithRoom = async () => {
+        const canGrow = () => provider !== 'ollama' && !args.lengthCut && !(args.signal && args.signal.aborted);
+        const grow = () => { askedForMore = true; args.maxTokens += PUBLIK_THINKING_HEADROOM.smart; };
+        let first;
+        try {
+          first = await answer();
+        } catch (error) {
+          if (!(error && error.emptyAnswer && error.stopKind === 'length' && canGrow())) throw error;
+          learnedThinking.add(thinkKey);
+          grow();
+          try { return await answer(); } catch (again) { throw again.emptyAnswer ? again : error; }
+        }
+        // Text is on the screen: only a caller that can clear it gets a second try.
+        if (!String(first).endsWith(LENGTH_CUT_NOTE) || typeof args.onRestart !== 'function' || longEnough(first) || !canGrow()) return first;
+        grow();
+        say('The answer was cut at its length limit. cue asks one more time for the whole answer.');
+        const { onToken: shown, onActivity } = args;
+        args.onActivity = () => { if (typeof onActivity === 'function') onActivity('again'); };
+        args.onToken = args.onActivity;
+        try {
+          const second = await answer();
+          const cut = Object.values(CUT_NOTES).some((note) => second.endsWith(note));
+          if (cut && second.length <= first.length) return first;
+          args.onRestart();
+          shown(second);
+          return second;
+        } catch {
+          return first; // the first answer stays, with its note
+        }
+      };
       try {
-        return await answer();
+        return await answerWithRoom();
       } catch (error) {
-        const retryModel = provider === PUBLIK_PROVIDER ? publikRefusalRetryModel(error, useModel, settings, !!args.imageDataUrl) : '';
+        const retryModel = provider === PUBLIK_PROVIDER && !askedForMore ? publikRefusalRetryModel(error, useModel, settings, !!args.imageDataUrl) : '';
         if (!retryModel || (args.signal && args.signal.aborted)) throw wrap(error, useModel);
         if (typeof args.onRetry === 'function') {
           try { args.onRetry({ from: useModel, to: retryModel, finishReason: error.finishReason || null }); } catch { /* a log hook must never break the answer */ }
@@ -1224,6 +1332,7 @@ function publikRefusalRetryModel(error, model, settings, hasImage) {
 module.exports = {
   createLLM,
   formatProviderErrorMessage,
+  plainGoogleRefusal,
   isAuthError,
   normalizeProviderName,
   isQuotaError,

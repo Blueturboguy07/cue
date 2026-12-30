@@ -42,8 +42,9 @@ for (const model of ['gpt-5-mini', 'o3-mini', 'o4-mini', 'my-deployment']) {
     assert.equal(await ask(llm(s.baseUrl, model)), 'ok');
     assert.equal(await ask(llm(s.baseUrl, model)), 'ok');
     assert.deepEqual(fields(s.seen), ['max_tokens', 'max_completion_tokens', 'max_completion_tokens']);
-    // Only the field changes: the room to think stays.
-    assert.equal(s.seen[1].max_completion_tokens, s.seen[0].max_tokens);
+    // A server that wants max_completion_tokens has a thinking model behind it,
+    // whatever its name: it gets room to think (never less than before).
+    assert.equal(s.seen[1].max_completion_tokens, model === 'my-deployment' ? 700 + 2048 : s.seen[0].max_tokens);
   });
 }
 
