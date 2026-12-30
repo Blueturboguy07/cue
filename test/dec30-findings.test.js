@@ -58,6 +58,15 @@ test('a cut answer stays when the second request fails, and there is no third', 
   assert.equal(calls.length, 2);
 });
 
+test('the request with more room is the last one: no third request after a refusal or a filter stop', async () => {
+  const groq = { provider: 'groq', apiKeys: { groq: 'k' }, models: { groq: { fast: 'openai/gpt-oss-120b' } } };
+  await assert.rejects(run(groq, [[chunk('', 'length')], httpError(413, 'Request too large on tokens per minute (TPM): Limit 8000'), [chunk('', 'length')]]), /whole length limit/);
+  assert.equal(calls.length, 2);
+  const publik = { provider: 'publik', smart: true, apiKeys: { publik: 'k' }, publik: { baseUrl: 'https://publikhq.com/api/v1' }, models: {} };
+  await assert.rejects(run(publik, [[chunk('', 'length')], [chunk('', 'content_filter')], [chunk('third', 'stop')]]), /safety filter/);
+  assert.equal(calls.length, 2);
+});
+
 const busy = () => httpError(429, '{"error":{"code":429,"status":"RESOURCE_EXHAUSTED","details":[{"retryDelay":"0.01s"}]}}');
 
 test('Gemini 429: cue waits as long as Google says and asks again, at most 2 times', async () => {

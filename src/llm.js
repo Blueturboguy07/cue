@@ -1176,7 +1176,7 @@ function createLLM(settings) {
           return true;
         }
         const bothNamesRefused = fieldChanged && isTokenFieldRefusal(error, args.useMaxCompletionTokens ? 'max_completion_tokens' : 'max_tokens');
-        if (args.maxTokens > visibleTokens && !bothNamesRefused && isRoomRefusal(error)) {
+        if (!askedForMore && args.maxTokens > visibleTokens && !bothNamesRefused && isRoomRefusal(error)) {
           args.maxTokens = visibleTokens;
           return true;
         }
@@ -1195,6 +1195,7 @@ function createLLM(settings) {
         return err;
       };
       let waits = 0;
+      let askedForMore = false; // the request with more room is the last one, whatever it brings
       const answer = async () => {
         for (;;) {
           try {
@@ -1214,7 +1215,7 @@ function createLLM(settings) {
       // room. Slide captions and meeting notes (lengthCut) are cut on purpose.
       const answerWithRoom = async () => {
         const canGrow = () => provider !== 'ollama' && !args.lengthCut && !(args.signal && args.signal.aborted);
-        const grow = () => { args.maxTokens += PUBLIK_THINKING_HEADROOM.smart; };
+        const grow = () => { askedForMore = true; args.maxTokens += PUBLIK_THINKING_HEADROOM.smart; };
         let first;
         try {
           first = await answer();
@@ -1243,7 +1244,7 @@ function createLLM(settings) {
       try {
         return await answerWithRoom();
       } catch (error) {
-        const retryModel = provider === PUBLIK_PROVIDER ? publikRefusalRetryModel(error, useModel, settings, !!args.imageDataUrl) : '';
+        const retryModel = provider === PUBLIK_PROVIDER && !askedForMore ? publikRefusalRetryModel(error, useModel, settings, !!args.imageDataUrl) : '';
         if (!retryModel || (args.signal && args.signal.aborted)) throw wrap(error, useModel);
         if (typeof args.onRetry === 'function') {
           try { args.onRetry({ from: useModel, to: retryModel, finishReason: error.finishReason || null }); } catch { /* a log hook must never break the answer */ }
