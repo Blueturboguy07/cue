@@ -58,6 +58,14 @@ test('a cut answer stays when the second request fails, and there is no third', 
   assert.equal(calls.length, 2);
 });
 
+test('a cut answer that is already long is not paid for a second time', async () => {
+  const smart = { ...openai, smart: true, models: { openai: { smart: 'gpt-4o' } } };
+  for (const long of ['word '.repeat(1400), '光合作用。'.repeat(280)]) {
+    assert.equal(await run(smart, [[chunk(long, 'length')], [chunk('again', 'stop')]], { onRestart: () => {} }), long + LENGTH_CUT_NOTE);
+    assert.equal(calls.length, 1);
+  }
+});
+
 test('the request with more room is the last one: no third request after a refusal or a filter stop', async () => {
   const groq = { provider: 'groq', apiKeys: { groq: 'k' }, models: { groq: { fast: 'openai/gpt-oss-120b' } } };
   await assert.rejects(run(groq, [[chunk('', 'length')], httpError(413, 'Request too large on tokens per minute (TPM): Limit 8000'), [chunk('', 'length')]]), /whole length limit/);

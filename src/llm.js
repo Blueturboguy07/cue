@@ -588,6 +588,15 @@ function settleAnswer(answer, onToken, lengthCut) {
   return text + note;
 }
 
+// Smart plans 1,400 tokens, cue's longest answer. A cut answer of that length
+// is long enough: it keeps its note, and cue does not pay for it again. One
+// token is about 3 characters or more, or one Chinese, Japanese or Korean one.
+const LONG_ENOUGH_TOKENS = 1400;
+function longEnough(text) {
+  const wide = (text.match(/[\u3000-\u30ff\u3400-\u9fff\uac00-\ud7af\uff00-\uffef]/g) || []).length;
+  return wide + (text.length - wide) / 3 >= LONG_ENOUGH_TOKENS;
+}
+
 // A cut caption ends without a dangling space, comma, colon or dash.
 function trimCut(text) {
   return String(text).replace(/[\s,;:\-\u2013\u2014]+$/u, '');
@@ -1226,7 +1235,7 @@ function createLLM(settings) {
           try { return await answer(); } catch (again) { throw again.emptyAnswer ? again : error; }
         }
         // Text is on the screen: only a caller that can clear it gets a second try.
-        if (!String(first).endsWith(LENGTH_CUT_NOTE) || typeof args.onRestart !== 'function' || !canGrow()) return first;
+        if (!String(first).endsWith(LENGTH_CUT_NOTE) || typeof args.onRestart !== 'function' || longEnough(first) || !canGrow()) return first;
         grow();
         const shown = args.onToken;
         args.onToken = () => { if (typeof args.onActivity === 'function') args.onActivity('other'); };
