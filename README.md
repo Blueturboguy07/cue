@@ -123,10 +123,9 @@ plans, with the free trial first, and can skip them. cue opens at once on
 **publik API** with no key of your own. To use your own key instead, add it in Settings for any of the providers
 below. You can change this at any time: Settings → Keys has
 **Sign in with publik** and **Use my own key**. cue never replaces a key you
-have already entered. Every request on publik API costs 50% of the model's
-published list price, from your publik plan or balance. Your prompts and
-screenshots go through publik's servers to a shared model account, and publik
-never trains on them.
+have already entered. The AI costs money on each use.
+A publik plan covers it. Your prompts and screenshots go through publik's
+servers to a shared model account, and publik never trains on them.
 
 The sign-in is the one way into cue: closing the window quits cue. A build
 from source needs a publik app token: export `PUBLIK_APP_TOKEN`. The release

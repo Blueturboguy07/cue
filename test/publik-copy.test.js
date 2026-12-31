@@ -58,3 +58,9 @@ test('the provider is labelled "publik API", never "Custom" or a vendor name', (
   assert.doesNotMatch(publik.describeGatewayError({ status: 402, body: { type: 'insufficient_credit', available_micros: 0, claim_state: 'anonymous' } }).message, /\$0\.\d|free/i);
   assert.doesNotMatch(JSON.stringify(publik.COPY.disclosure), /start right away|without an account|free balance|free starter|starts with/i);
 });
+
+test('the README names no rate and no monthly figure', () => {
+  const readme = fs.readFileSync(path.join(__dirname, '..', 'README.md'), 'utf8');
+  assert.doesNotMatch(readme, /50 ?% of|list\s+price|half the|at cost|under \$\d/i);
+  assert.match(readme.replace(/\s+/g, ' '), /The AI costs money on each use\. A publik plan covers it\./);
+});
