@@ -104,7 +104,7 @@ test('the first-run card renders, in order, the balance from the mint response, 
     starter_micros: 50000, balance_micros: 50000, starting_credit_micros: 50000,
     wallet: { claim_state: 'claimed', balance_micros: 50000, starter: { remaining_micros: 50000 }, week: { used_micros: 0, budget_micros: null } }
   }));
-  assert.equal(viewOf(other).card.balance, '$0.05 of free starter usage');
+  assert.equal(viewOf(other).card.balance, 'Free starter usage available');
   // No card before provisioning, and none for a build without a key.
   assert.equal(publik.ctaView({ connected: false }), null);
   assert.equal(publik.ctaView(null), null);
@@ -177,7 +177,7 @@ test('below 20% of the starter: one banner, the amounts from the wallet, exactly
   assert.equal(publik.lowStarterNotice({ ...base, balanceMicros: 50000, wallet: { claimState: 'anonymous', starterRemainingMicros: 50000 } }), null, 'exactly 20% is not below');
   const low = publik.lowStarterNotice({ ...base, balanceMicros: 40000, wallet: { claimState: 'anonymous', starterRemainingMicros: 40000, topUpUrl: CLAIM_URL } });
   assert.ok(low);
-  assert.match(low.message, /^\$0\.04 of your \$0\.25 free starter usage is left\. Link this computer and pick a plan to keep going, or use your own key in Settings\.$/);
+  assert.equal(low.message, 'Your free starter usage is almost used up. Link this computer and pick a plan to keep going, or use your own key in Settings.');
   assert.deepEqual(low.action, { kind: 'link', label: 'Link this computer & pick a plan', url: CLAIM_URL });
   assert.equal((low.message.match(/https?:\/\//g) || []).length, 0, 'the message carries no URL of its own — the link is the button');
   // Falls back to the balance when the wallet has no starter figure; the x-publik-starter-remaining header feeds the wallet.
