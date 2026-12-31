@@ -426,10 +426,10 @@ test('D8: right after linking with only the $0.05 starter: a neutral welcome and
   };
   const v = card.cardView(starterOnly, 'publik');
   assert.equal(v.warn, false);
-  assert.equal(v.status, 'Linked. $0.05 to try cue.');
+  assert.equal(v.status, 'Linked. You have free use to try cue.');
   assert.deepEqual(v.primary, { kind: 'plan', label: 'Pick a plan', url: 'https://publikhq.com/developers#plans' });
   // Partly used starter: still a welcome.
-  assert.equal(card.cardView({ ...starterOnly, balanceMicros: 31000, wallet: { ...starterOnly.wallet, balanceMicros: 31000, starterRemainingMicros: 31000 } }, 'publik').status, 'Linked. $0.03 to try cue.');
+  assert.equal(card.cardView({ ...starterOnly, balanceMicros: 31000, wallet: { ...starterOnly.wallet, balanceMicros: 31000, starterRemainingMicros: 31000 } }, 'publik').status, 'Linked. You have free use to try cue.');
   // Free money gone, nothing paid: neutral, still "Pick a plan".
   const zero = card.cardView({ ...starterOnly, balanceMicros: 0, wallet: { ...starterOnly.wallet, balanceMicros: 0, starterRemainingMicros: 0 } }, 'publik');
   assert.equal(zero.warn, false);

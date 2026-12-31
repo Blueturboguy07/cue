@@ -37,7 +37,7 @@ const COPY = {
   disclosure: {
     title: 'cue uses publik API',
     intro: 'cue needs an AI model to work. By default it runs on publik API, so you need no key of your own.',
-    cost: 'Each request is paid from your publik balance. You can see every charge in the app and at publikhq.com. The prices are on publik\'s Pricing page.',
+    cost: 'Each request is paid from your publik balance. The prices are on publik\'s Pricing page.',
     dataPath: 'Your prompts, screenshots and, while cue listens, your audio go through publik\'s servers to a shared model account. publik never trains on them and does not store them. You can switch to your own key at any time in Settings.',
     accept: 'Sign in with publik',
     decline: 'Use my own key instead',
@@ -51,7 +51,7 @@ const COPY = {
   whyItCostsToggle: 'Why it costs money',
   cta: {
     cardTitle: 'publik API is set up',
-    starterSuffix: 'of free starter usage',      // "$0.05 of free starter usage" — the amount comes from a linked-account mint response (an unlinked install's starter is $0.00)
+    starter: 'Free starter usage available',     // no amount: only money the person bought is said in dollars (owner, Dec 31 2026)
     link: 'Link this computer & pick a plan',     // anonymous → claim_url
     pickPlan: 'Pick a plan',                      // claimed, no plan → dashboard
     managePlan: 'Manage plan',                    // claimed with a plan → dashboard
@@ -269,8 +269,9 @@ function describeGatewayError({ status, body, model, retryAfter } = {}) {
 /**
  * The settings-panel status line (R21 §4.1).
  *   anonymous, unlinked (starter is always $0.00): "Ready · $0.18 left"
- *   claimed:   "Linked to your publik account · $3.12 left · This week $1.20 of $4.62 · Resets Thu 12:04"
- *   claimed, no plan: "... · $3.12 left · $0.68 used this week"
+ *   claimed:   "Linked to your publik account · $3.12 left · 26% of your plan used · Resets Thu 12:04"
+ *   claimed, no plan: "... · $3.12 left"
+ * Use is a share of the plan, never money (owner, Dec 31 2026).
  */
 function balanceLine(p, now = Date.now()) {
   if (!p || !p.connected) return '';
@@ -278,15 +279,14 @@ function balanceLine(p, now = Date.now()) {
   const left = formatMicros(p.balanceMicros === null || p.balanceMicros === undefined ? w.balanceMicros : p.balanceMicros);
   if (!left) return 'Ready';
   if ((w.claimState || p.claimState) !== 'claimed') {
-    return p.starterMicros > 0 ? `Ready · ${left} left of ${formatMicros(p.starterMicros)} free starter usage` : `Ready · ${left} left`;
+    return p.starterMicros > 0 ? 'Ready · free starter usage available' : `Ready · ${left} left`;
   }
   const parts = ['Linked to your publik account', `${left} left`];
   if (w.weekBudgetMicros) {
-    parts.push(`This week ${formatMicros(w.weekUsedMicros || 0)} of ${formatMicros(w.weekBudgetMicros)}`);
+    // The same math as `used_percent` of GET /wallet.
+    parts.push(`${Math.min(100, Math.max(0, Math.round(((w.weekUsedMicros || 0) / w.weekBudgetMicros) * 100)))}% of your plan used`);
     const reset = formatResetTime(w.weekResetsAt, now);
     if (reset) parts.push(`Resets ${reset}`);
-  } else if (w.weekUsedMicros !== null && w.weekUsedMicros !== undefined) {
-    parts.push(`${formatMicros(w.weekUsedMicros)} used this week`);
   }
   return parts.join(' · ');
 }
@@ -296,16 +296,11 @@ function balanceLine(p, now = Date.now()) {
 // renderer paints exactly what these return, so the copy and the link rules
 // are testable without a DOM.
 
-/** "$0.05 of free starter usage" — from a linked-account mint response, never hardcoded (an unlinked install's starter is $0.00). */
+/** The card's balance line. Free starter use has no amount; a balance does. */
 function starterLine(p) {
   const starter = Number(p && p.starterMicros) || 0;
   const balance = p && p.balanceMicros !== null && p.balanceMicros !== undefined ? Number(p.balanceMicros) : null;
-  if (starter > 0) {
-    if (balance !== null && Number.isFinite(balance) && balance < starter) {
-      return `${formatMicros(balance)} left of ${formatMicros(starter)} ${COPY.cta.starterSuffix}`;
-    }
-    return `${formatMicros(starter)} ${COPY.cta.starterSuffix}`;
-  }
+  if (starter > 0) return COPY.cta.starter;
   if (balance !== null && Number.isFinite(balance)) return `${formatMicros(balance)} of publik API usage available`;
   return '';
 }
@@ -365,7 +360,7 @@ function lowStarterNotice(p) {
   if (remaining === null || !Number.isFinite(remaining) || remaining >= starter * LOW_STARTER_FRACTION) return null;
   const url = safeLink(p.topUpUrl) || safeLink(w.topUpUrl) || safeLink(p.claimUrl);
   return {
-    message: `${formatMicros(Math.max(0, remaining))} of your ${formatMicros(starter)} free starter usage is left. Link this computer and pick a plan to keep going, ${BYO}`,
+    message: `Your free starter usage is ${remaining > 0 ? 'almost ' : ''}used up. Link this computer and pick a plan to keep going, ${BYO}`,
     action: url ? { kind: 'link', label: COPY.cta.link, url } : null,
     remainingMicros: Math.max(0, remaining)
   };

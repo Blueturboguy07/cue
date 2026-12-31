@@ -124,7 +124,7 @@
     if (onlyFreeMoney(p, balance)) {
       // A new account holds the one-time link starter. That is a welcome, not
       // a warning.
-      view.status = balance > 0 ? `Linked. ${money(balance)} to try cue.` : 'Linked. Pick a plan to keep using cue.';
+      view.status = balance > 0 ? 'Linked. You have free use to try cue.' : 'Linked. Pick a plan to keep using cue.';
       view.primary = { kind: 'plan', label: COPY.pickPlan, url: plansUrl };
       return view;
     }
