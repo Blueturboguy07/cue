@@ -130,7 +130,7 @@
     }
     if (known && balance < LOW_BALANCE_MICROS) {
       view.warn = true;
-      view.status = `Low balance · ${money(balance)} left.`;
+      view.status = (w.planId && w.planId !== 'none') || w.weekBudgetMicros > 0 ? 'Your publik plan is almost used up.' : `Low balance · ${money(balance)} left.`;
       view.primary = { kind: 'credit', label: COPY.addCredit, url: creditUrl };
       return view;
     }

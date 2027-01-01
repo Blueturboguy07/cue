@@ -166,7 +166,7 @@ test('low balance: the one button is "Add a plan or pack"', () => {
   const v = card.cardView(low, 'publik');
   assert.deepEqual(v.primary, { kind: 'credit', label: 'Add a plan or pack', url: 'https://publikhq.com/dashboard/api?add=1' });
   assert.equal(v.warn, true);
-  assert.match(v.status, /Low balance · \$0\.12 left/);
+  assert.equal(v.status, 'Your publik plan is almost used up.');
 });
 
 test('revoked or disconnected: the one button is "Reconnect" and the status is the gateway sentence', () => {
@@ -437,7 +437,7 @@ test('D8: right after linking with only the $0.05 starter: a neutral welcome and
   // Paid money running low keeps the warning: a plan, or pack money left.
   const plan = card.cardView({ ...starterOnly, wallet: { ...starterOnly.wallet, planId: 'basic' } }, 'publik');
   assert.equal(plan.warn, true);
-  assert.equal(plan.status, 'Low balance · $0.05 left.');
+  assert.equal(plan.status, 'Your publik plan is almost used up.');
   assert.equal(plan.primary.label, 'Add a plan or pack');
   const pack = card.cardView({ ...starterOnly, balanceMicros: 120000, wallet: { ...starterOnly.wallet, balanceMicros: 120000, packRemainingMicros: 70000 } }, 'publik');
   assert.equal(pack.warn, true);

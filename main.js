@@ -1443,7 +1443,6 @@ function publikState() {
     starterMicros: p.starterMicros || 0,
     balanceMicros: p.balanceMicros,
     balanceAt: p.balanceAt || 0,
-    balanceLabel: publik.formatMicros(p.balanceMicros),
     wallet,
     disclosureAccepted: p.disclosureAccepted || 0,
     disclosureVersion: publikBuild.disclosureVersion,
@@ -1464,6 +1463,7 @@ function publikState() {
     links: publik.LINKS
   };
   view.line = publik.balanceLine(view);
+  view.footLabel = publik.footLabel(view);
   // The status sentence on the settings card (the gateway's last answer wins
   // over the fixed revoked/disconnected copy), computed here so the renderer
   // only paints.
