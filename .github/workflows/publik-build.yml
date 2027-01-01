@@ -72,11 +72,16 @@ jobs:
           '
           node -e 'const c = require("./src/publik-build.json"); if (!c.appToken) process.exit(1); console.log("publik app token embedded for", c.appSlug)'
 
+      - uses: ./.github/actions/stage-eye-contact
+        with:
+          camera: 'true'
+
       - name: Build the universal app with the Whisper runtime (no signing)
         # electron-builder.cjs signs only with MAC_SIGN=1. It is not set here.
         # CUE_BUNDLE_WHISPER=1: scripts/after-pack.js builds whisper.cpp from the pinned source for
         # x86_64 (a cross-build on this arm64 runner) and for arm64, and checks the merged runtime.
         env:
+          CUE_EYE_CAMERA: '1'
           CUE_BUNDLE_WHISPER: '1'
         run: npx electron-builder --mac dir --universal
 
@@ -215,10 +220,23 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'cargo install trusted-signing-cli failed' }
           "signed=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
 
+      - uses: ./.github/actions/stage-eye-contact
+        with:
+          camera: ${{ steps.azure.outputs.signed }}
+
+      - name: Install WiX for the optional camera support MSI
+        if: steps.azure.outputs.signed == 'true'
+        shell: pwsh
+        run: |
+          dotnet tool install --global wix --version 4.0.6
+          if ($LASTEXITCODE -ne 0) { throw 'WiX tool installation failed' }
+          Join-Path $env:USERPROFILE '.dotnet/tools' | Out-File -FilePath $env:GITHUB_PATH -Append
+
       - name: Build Windows
         # The secrets reach electron-builder only to sign. electron-builder.cjs turns signing on only when
         # all six are set; without them this is the unsigned build.
         env:
+          CUE_EYE_CAMERA: ${{ steps.azure.outputs.signed == 'true' && '1' || '0' }}
           AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
           AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
           AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
@@ -233,6 +251,10 @@ jobs:
           SIGNED: ${{ steps.azure.outputs.signed }}
         run: |
           $files = @('dist\cue-win-x64.exe', 'dist\win-unpacked\cue.exe') + @(Get-ChildItem -Path dist\win-unpacked\resources\whisper-runtime -File | Where-Object { $_.Extension -in '.exe', '.dll' } | ForEach-Object { $_.FullName })
+          $files += @(Get-ChildItem -Path dist\win-unpacked\resources\eye-contact -File | Where-Object { $_.Extension -in '.exe', '.dll' } | ForEach-Object { $_.FullName })
+          if ($env:SIGNED -eq 'true') {
+            $files += @('dist\win-unpacked\resources\cue-camera\cue-camera-register.exe', 'dist\win-unpacked\resources\cue-camera\cue-camera-support-x64.msi')
+          }
           $bad = 0
           foreach ($file in $files) {
             $sig = Get-AuthenticodeSignature -FilePath $file

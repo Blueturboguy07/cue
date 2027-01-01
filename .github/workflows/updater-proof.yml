@@ -120,6 +120,8 @@ jobs:
           key: whisper-runtime-1.9.1-${{ runner.os }}-${{ runner.arch }}
 
       # No publik app token: a test build never gets to the sign-in (the test hook exits before it).
+      - uses: ./.github/actions/stage-eye-contact
+
       - name: Build N and N+1 (test builds)
         run: |
           set -euo pipefail
@@ -301,6 +303,8 @@ jobs:
       # As a release: zip per architecture, hardened runtime, the repo's entitlements. N for this Mac's
       # architecture; N+1 for both (the feed lists both zips, as a cue release does).
       # No publik app token: a test build never gets to the sign-in (the test hook exits before it).
+      - uses: ./.github/actions/stage-eye-contact
+
       - name: Build N and N+1 (test builds, zip, signed with SIGN_ID)
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'true'

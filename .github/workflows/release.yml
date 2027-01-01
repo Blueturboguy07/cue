@@ -101,6 +101,9 @@ jobs:
           '
           node -e 'const c = require("./src/publik-build.json"); if (!c.appToken) process.exit(1); console.log("publik app token embedded for", c.appSlug)'
 
+      - if: runner.os != 'Linux'
+        uses: ./.github/actions/stage-eye-contact
+
       - name: Build macOS
         if: matrix.os == 'macos-latest'
         run: npm run dist:mac:x64 && npm run dist:mac:arm64

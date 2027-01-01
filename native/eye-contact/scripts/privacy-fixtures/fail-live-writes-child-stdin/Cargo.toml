@@ -1,0 +1,6 @@
+[workspace]
+
+[package]
+name = "fail-live-writes-child-stdin"
+version = "0.1.0"
+edition = "2021"

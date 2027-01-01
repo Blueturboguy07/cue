@@ -97,7 +97,8 @@ It does every step, in this order, and stops before publishing when any check fa
    trailer line). Then every bump file must say X.Y.Z.
 2. CI build: **publik build** (`publik-build.yml`) for that commit, or an earlier green run of the same commit.
    It builds the Windows installer, the Linux AppImages and .deb files, and ONE universal macOS app
-   (arm64 + x86_64, unsigned) with the local Whisper runtime (`CUE_BUNDLE_WHISPER=1`). It checks the
+   (arm64 + x86_64, unsigned) with local Whisper and Eye contact. CI builds the locked Rust helpers,
+   verifies ONNX Runtime 1.22.0 by SHA-256 and embeds the universal Mac camera extension and addon. It checks the
    publik app token in the packed apps and runs the publik self-test. For the mac app,
    `.github/scripts/mac-universal-check.sh` also checks `lipo -archs` of every Mach-O file, the runtime's
    libraries (`otool -L`: system libraries only) and minimum macOS (arm64 11.0, x86_64 10.15), that the
@@ -108,7 +109,11 @@ It does every step, in this order, and stops before publishing when any check fa
 4. macOS: downloads the universal app (artifact `mac-universal-unsigned-app`), signs it with
    `Developer ID Application: Mann Bellani (R5R3ZS54LV)` (every nested Mach-O file first, `whisper-server`
    included, then the bundles, then the app; hardened runtime, secure timestamp,
-   `build-resources/entitlements.mac.plist`), notarizes it (`xcrun notarytool submit --keychain-profile
+   `build-resources/entitlements.mac.plist`). To ship cue Camera, set up its
+   [Developer ID provisioning profile](eye-contact/CAMERA.md#release-mac-setup) on the release Mac.
+   The script stops on an invalid or expired profile. With no profile, it removes the camera
+   extension and addon, and uses the regular host entitlements for Eye contact preview.
+   It then notarizes the app (`xcrun notarytool submit --keychain-profile
    publik-asc --wait`), staples it, checks it, and zips it (`ditto -c -k --sequesterRsrc --keepParent`):
    `cue-X.Y.Z-mac-universal.zip`. cue ships zips only (Squirrel.Mac installs from the zip), no dmg.
 5. Uploads `cue-win-x64.exe`, the two AppImages and `SHA256SUMS.txt` to the draft.
@@ -157,7 +162,10 @@ pattern of Iris, ONLY when all six repo secrets exist: `AZURE_CLIENT_ID`, `AZURE
 unsigned. With all six, the job installs `trusted-signing-cli` (`cargo install trusted-signing-cli --locked`)
 and `electron-builder.cjs` adds a sign hook (`scripts/win-azure-sign.js`): electron-builder signs `cue.exe`
 before the installer packs it, the uninstaller and `cue-win-x64.exe`; `scripts/after-pack.js` signs
-`whisper-server.exe` and its DLLs. A step then checks every one of them with `Get-AuthenticodeSignature`.
+`whisper-server.exe` and its DLLs. The Eye contact packaging hook signs the Windows helper and its
+runtime DLLs. For an Azure-signed build, it also signs the camera registration CLI and the optional
+WiX MSI containing the signed Media Foundation DLL. The signature step checks the installer and
+these packaged files with `Get-AuthenticodeSignature`. See [Windows 11 release verification](eye-contact/CAMERA.md#windows-11-release-verification).
 The signing happens before the upload, so the release script makes `latest.yml` from the signed installer.
 
 ## Live update proof

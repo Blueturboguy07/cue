@@ -6,6 +6,7 @@
 // public surface (getSettings/setSettings/etc.) as before.
 const { app } = require('electron');
 const { createFileStore } = require('./settings-store-core');
+const { normalizeEyeContact } = require('./eye-contact');
 const { normalizeBaseUrl } = require('./openai-compatible');
 
 const fileStore = createFileStore(() => app.getPath('userData'), 'cue-data.json');
@@ -87,6 +88,7 @@ const DEFAULTS = {
   // captions too. Keyed by app-link caller id; value is 'granted' or 'denied'.
   applinkSlidesConsent: {},
   // Window position
+  eyeContact: { enabled: false, camera: '', display: null, narrow: false },
   windowX: null,
   windowY: null,
   models: {
@@ -155,6 +157,8 @@ function load() {
   if (data) return data;
   const loaded = fileStore.load();
   data = deepMerge(DEFAULTS, loaded ? loaded.data : {});
+  // Also drops keys no longer used: a saved strength of 0 would otherwise keep the switch off for good.
+  data.eyeContact = normalizeEyeContact(data.eyeContact);
   if (loaded && loaded.recoveredFromBackup) save(); // best-effort heal so the corruption doesn't linger
   return data;
 }
@@ -196,7 +200,9 @@ function applyPublikDefault(build) {
 function stripRendererPatch(patch) {
   const out = { ...(patch || {}) };
   for (const k of RENDERER_READ_ONLY) delete out[k];
-  if (out.apiKeys && typeof out.apiKeys === 'object') { out.apiKeys = { ...out.apiKeys }; delete out.apiKeys.publik; }
+  // Anything but a plain object would replace every saved key, the publik one included.
+  if (Object.prototype.toString.call(out.apiKeys) !== '[object Object]') delete out.apiKeys;
+  else { out.apiKeys = { ...out.apiKeys }; delete out.apiKeys.publik; }
   return out;
 }
 

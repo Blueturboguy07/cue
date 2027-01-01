@@ -1,0 +1,32 @@
+name: Stage Eye contact
+description: Build the locked native helpers and stage the pinned inference runtime
+inputs:
+  camera:
+    description: Build the camera extension or the signed installer inputs
+    default: 'false'
+runs:
+  using: composite
+  steps:
+    - uses: actions/cache@v4
+      with:
+        path: |
+          ~/.cargo/registry/cache
+          ~/.cargo/registry/index
+          .cache/eye-contact/downloads/*.tgz
+          .cache/eye-contact/downloads/*.nupkg
+        key: eye-contact-${{ runner.os }}-${{ hashFiles('native/eye-contact/**/Cargo.lock', 'scripts/stage-eye-contact.js', 'package-lock.json') }}
+    - if: runner.os == 'macOS'
+      shell: bash
+      run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+    - if: runner.os == 'Windows'
+      shell: pwsh
+      run: rustup target add x86_64-pc-windows-msvc
+    - shell: bash
+      env:
+        BUILD_CAMERA: ${{ inputs.camera }}
+      run: |
+        if [[ "$BUILD_CAMERA" == true ]]; then
+          node scripts/stage-eye-contact.js --camera
+        else
+          node scripts/stage-eye-contact.js
+        fi

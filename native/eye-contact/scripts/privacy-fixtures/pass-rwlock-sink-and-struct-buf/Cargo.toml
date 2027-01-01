@@ -1,0 +1,6 @@
+[workspace]
+
+[package]
+name = "pass-rwlock-sink-and-struct-buf"
+version = "0.1.0"
+edition = "2021"

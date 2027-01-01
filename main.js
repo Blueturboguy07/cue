@@ -5,6 +5,8 @@ const os = require('os');
 const crypto = require('crypto');
 const store = require('./src/store');
 const { captureScreenshot } = require('./src/screen');
+const { EyeContact, locateHelper, normalizeEyeContact } = require('./src/eye-contact');
+const { CueCamera } = require('./src/cue-camera');
 const { createSTT } = require('./src/stt');
 const { UtteranceBatcher, DEFAULT_MIN_GAP_MS } = require('./src/publik-stt-batcher');
 const { parseDocumentFile } = require('./src/resume');
@@ -95,6 +97,35 @@ function getWindowsBuild() {
   return parts[2] || 0; // third segment is the build number
 }
 const WIN_BUILD = getWindowsBuild();
+const eyeHelper = locateHelper({
+  packaged: app.isPackaged, resourcesPath: process.resourcesPath, appPath: __dirname,
+  platform: process.platform, env: process.env
+});
+const eyeEnv = { ...process.env };
+delete eyeEnv.FFREPORT;
+if (app.isPackaged && eyeHelper) {
+  eyeEnv.ORT_DYLIB_PATH = path.join(path.dirname(eyeHelper), isMac ? 'libonnxruntime.dylib' : 'onnxruntime.dll');
+  eyeEnv.CUE_EYE_MODELS = path.join(path.dirname(eyeHelper), 'models');
+  eyeEnv.PATH = [path.dirname(eyeHelper), eyeEnv.PATH, ...(isMac ? ['/opt/homebrew/bin', '/usr/local/bin', '/usr/bin'] : [])]
+    .filter(Boolean).join(path.delimiter);
+}
+const supportsEyeContact = (isMac && Number(os.release().split('.')[0]) >= 22) || (isWindows && WIN_BUILD >= 22000);
+const cueCamera = new CueCamera({
+  app,
+  supported: supportsEyeContact,
+  windowsEnabled: () => store.getSettings().cueCameraWindows === true,
+  saveWindowsEnabled: (enabled) => store.setSettings({ cueCameraWindows: enabled }),
+  publish: () => send('eye-contact:state', eyeContactView()),
+  stop: () => eyeContact.stop(),
+  resume: () => eyeContact.settings.enabled && eyeContact.startAfterStop()
+});
+const eyeContact = new EyeContact({
+  helper: eyeHelper,
+  supported: supportsEyeContact,
+  virtualEnabled: () => cueCamera.virtualEnabled,
+  env: eyeEnv,
+  publish: () => send('eye-contact:state', eyeContactView())
+});
 const WIN_SUPPORTS_CONTENT_PROTECTION = !isWindows || WIN_BUILD >= 19041;
 
 // WDA_EXCLUDEFROMCAPTURE (win.setContentProtection(true)) is documented to
@@ -211,12 +242,17 @@ const ringBuffers = {
 };
 
 function pushTranscript(turn) {
+  eyeContact.callEvent({ type: 'transcript', channel: turn.channel, text: turn.text });
   transcript.push(turn);
   if (transcript.length > MAX_TRANSCRIPT_TURNS) transcript.splice(0, transcript.length - MAX_TRANSCRIPT_TURNS);
   if (meetingMemory) meetingMemory.onTurn(turn);
 }
 
-function send(channel, data) { if (win && !win.isDestroyed()) win.webContents.send(channel, data); }
+function send(channel, data) {
+  if (channel === 'vad:state') eyeContact.callEvent({ type: 'vad', ...data });
+  if (channel === 'capture:state' && !data.active) eyeContact.callEvent({ type: 'reset' });
+  if (win && !win.isDestroyed()) win.webContents.send(channel, data);
+}
 
 function getWhisperRuntime() {
   return locateWhisperRuntime({
@@ -307,6 +343,41 @@ async function getWhisperOverview() {
 const MAIN_W = 700, SIDE_W = 300;
 const WINDOW_TITLE = 'cue';
 
+function eyeContactView() {
+  return {
+    ...eyeContact.view,
+    settings: normalizeEyeContact(store.getSettings().eyeContact),
+    cueCamera: cueCamera.view,
+    displays: screen.getAllDisplays().map(({ id, label }, index) => ({ id, label: label || `Display ${index + 1}` }))
+  };
+}
+
+function eyeContactSender(event) {
+  return win && !win.isDestroyed() && event.sender === win.webContents &&
+    event.senderFrame === win.webContents.mainFrame;
+}
+
+function moveUnderCamera() {
+  const settings = normalizeEyeContact(store.getSettings().eyeContact);
+  const camera = eyeContact.view.cameras.find(({ id }) => id === eyeContact.view.camera);
+  const bounds = win.getBounds();
+  const displays = screen.getAllDisplays();
+  const automaticDisplay = /built.in|facetime|integrated/i.test(camera?.name || '') ?
+    displays.find(({ internal }) => internal) || screen.getPrimaryDisplay() :
+    screen.getDisplayMatching({ ...bounds, x: bounds.x + SIDE_W, width: MAIN_W });
+  const display = displays.find(({ id }) => id === settings.display) || automaticDisplay;
+  const area = display.workArea;
+  win.setBounds({
+    ...bounds,
+    x: Math.round(area.x + (area.width - MAIN_W) / 2) - SIDE_W,
+    y: area.y + 6
+  });
+  store.setSettings({ eyeContact: { ...settings, narrow: true } });
+  saveWindowPosition();
+  eyeContact.dismissSuggestion();
+  return eyeContactView();
+}
+
 function saveWindowPosition() {
   if (!win || win.isDestroyed()) return;
   const [x, y] = win.getPosition();
@@ -314,14 +385,17 @@ function saveWindowPosition() {
 }
 
 function createWindow() {
-  const { workArea } = screen.getPrimaryDisplay();
   const W = SIDE_W + MAIN_W + SIDE_W, H = 600;
 
   const savedSettings = store.getSettings();
+  const hasPosition = Number.isFinite(savedSettings.windowX) && Number.isFinite(savedSettings.windowY);
+  const { workArea } = hasPosition ? screen.getDisplayMatching({
+    x: savedSettings.windowX, y: savedSettings.windowY, width: MAIN_W, height: H
+  }) : screen.getPrimaryDisplay();
   let startX = Math.round(workArea.x + (workArea.width - MAIN_W) / 2);
   let startY = workArea.y + 6;
 
-  if (savedSettings.windowX !== null && savedSettings.windowY !== null) {
+  if (hasPosition) {
     const clampedX = Math.max(workArea.x - MAIN_W + 100, Math.min(savedSettings.windowX, workArea.x + workArea.width - 100));
     // Keep the whole window on screen, not just a 40px sliver of it. The old
     // `- 40` let a 600px-tall window sit at y=607 on a 960px display, pushing
@@ -365,6 +439,16 @@ function createWindow() {
   }
 
   win = new BrowserWindow(winOptions);
+  win.once('close', () => {
+    eyeContact.setReading(false);
+    eyeContact.configure({ ...eyeContact.settings, enabled: false });
+  });
+  win.once('closed', () => { win = null; });
+  // Know first whether cue Camera is there. Without this, every start would open the preview window for a moment.
+  const opened = win;
+  cueCamera.known().then(() => {
+    if (win === opened && !opened.isDestroyed()) eyeContact.configure(store.getSettings().eyeContact);
+  });
   // An update message waiting for an answer is shown again in a new or reloaded page.
   win.webContents.on('did-finish-load', resendUpdateMessages);
 
@@ -441,6 +525,8 @@ function createWindow() {
     }
   });
   win.webContents.on('render-process-gone', (_e, d) => {
+    eyeContact.setReading(false);
+    eyeContact.configure({ ...eyeContact.settings, enabled: false });
     console.log('[cue] renderer gone', JSON.stringify(d));
     recordEvent({ level: 'fatal', event: 'renderer_gone', code: d && d.reason, msg: 'renderer process ended: ' + JSON.stringify(d), frame: 'BrowserWindow' });
   });
@@ -1304,6 +1390,31 @@ async function runFeature(mode, userText) {
 // -------- IPC --------
 // Redact on the way out, strip on the way in: the publik key never enters the
 // renderer, and the renderer's whole-object Save can never clobber it.
+ipcMain.handle('eye-contact:get', (event) => {
+  if (!eyeContactSender(event)) return null;
+  cueCamera.refresh();
+  return eyeContactView();
+});
+ipcMain.handle('eye-contact:camera', (event, install) => {
+  if (!eyeContactSender(event) || typeof install !== 'boolean') return null;
+  cueCamera.change(install);
+  return eyeContactView();
+});
+ipcMain.handle('eye-contact:set', (event, patch) => {
+  if (!eyeContactSender(event)) return null;
+  const settings = normalizeEyeContact({ ...store.getSettings().eyeContact, ...patch });
+  store.setSettings({ eyeContact: settings });
+  eyeContact.configure(settings, { fade: true });
+  return eyeContactView();
+});
+ipcMain.handle('eye-contact:move', (event) => {
+  if (!eyeContactSender(event) || !eyeContact.view.suggestMove) return null;
+  return moveUnderCamera();
+});
+ipcMain.on('eye-contact:reading', (event, reading) => {
+  if (eyeContactSender(event)) eyeContact.setReading(reading === true);
+});
+
 ipcMain.handle('settings:get', () => store.redactForRenderer(store.getSettings()));
 ipcMain.handle('settings:set', (_e, patch) => {
   // A Settings save lets transcription try again; the header says it runs again.
@@ -1312,7 +1423,12 @@ ipcMain.handle('settings:set', (_e, patch) => {
   const before = store.getSettings();
   const beforeProvider = before.provider;
   const beforeKey = (before.apiKeys || {})[beforeProvider];
-  const next = store.setSettings(store.stripRendererPatch(patch));
+  const cleanPatch = store.stripRendererPatch(patch);
+  delete cleanPatch.eyeContact;
+  delete cleanPatch.cueCameraWindows;
+  delete cleanPatch.windowX;
+  delete cleanPatch.windowY;
+  const next = store.setSettings(cleanPatch);
   // After "Fix my key" (or another provider): a refused key that is no
   // longer selected stops counting, and a new own key gets the same free
   // check as at startup.
@@ -2061,7 +2177,6 @@ async function requestPermissions() {
 }
 
 function createPermissionsWindow() {
-  const { workArea } = screen.getPrimaryDisplay();
   const W = 500, H = 540;
   permWin = new BrowserWindow({
     width: W,
@@ -2320,6 +2435,7 @@ app.whenReady().then(async () => {
   gateUI.close();
   if (!gate) { app.quit(); return; }
   publikApplyGate(gate);
+  cueCamera.refresh({ replace: true });
 
   if (isMac) {
     const allGranted = await requestPermissions();
@@ -2347,6 +2463,16 @@ app.whenReady().then(async () => {
   app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
 });
 
+let finishingEyeContact = false;
+app.on('before-quit', (event) => {
+  if (finishingEyeContact || (!eyeContact.child && !eyeContact.stopping)) return;
+  event.preventDefault();
+  eyeContact.configure({ ...eyeContact.settings, enabled: false });
+  eyeContact.stopping.finally(() => {
+    finishingEyeContact = true;
+    app.quit();
+  });
+});
 app.on('will-quit', () => {
   globalShortcut.unregisterAll();
   // Quitting mid-meeting is a pause, not an end: the meeting stays open on disk

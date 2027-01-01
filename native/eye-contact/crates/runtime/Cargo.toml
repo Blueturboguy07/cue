@@ -1,0 +1,37 @@
+[package]
+name = "cue-eye"
+version = "0.1.0"
+edition.workspace = true
+
+[dependencies]
+cue_eye_core = { path = "../core" }
+clap = { version = "4.5", features = ["derive", "env"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"
+# Only to try the ONNX Runtime library before `ort` does. The same version `ort` uses.
+libloading = "0.9"
+minifb = { version = "0.28", default-features = false }
+
+# API 21 keeps ort from enabling automatic NPU selection in explicitly configured sessions.
+[target.'cfg(target_os = "macos")'.dependencies]
+ort = { version = "=2.0.0-rc.12", default-features = false, features = ["std", "load-dynamic", "coreml", "api-21"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-core = "0.62"
+ort = { version = "=2.0.0-rc.12", default-features = false, features = ["std", "load-dynamic", "directml", "api-21"] }
+
+[target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
+cue-camera-sink = { path = "../camera-sink" }
+
+[target.'cfg(target_os = "windows")'.dependencies.windows]
+version = "0.62"
+features = [
+    "Win32_Media_MediaFoundation",
+    "Win32_System_Com",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+]
+
+[build-dependencies]
+cc = "1"

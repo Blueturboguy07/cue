@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleIdentifier</key>
+    <string>com.cue.overlay.eye-helper</string>
+    <key>CFBundleName</key>
+    <string>cue Eye contact</string>
+    <key>NSCameraUsageDescription</key>
+    <string>cue uses your selected camera when you enable the Eye contact video effect.</string>
+    <key>NSCameraUseContinuityCameraDeviceType</key>
+    <true/>
+</dict>
+</plist>

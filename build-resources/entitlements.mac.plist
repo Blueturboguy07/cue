@@ -20,6 +20,9 @@
   <key>com.apple.security.device.audio-input</key>
   <true/>
 
+  <key>com.apple.security.device.camera</key>
+  <true/>
+
   <!-- Not sandboxed: the always-on-top overlay and screen capture need it off.
        Screen Recording is a TCC prompt, not an entitlement. -->
 </dict>

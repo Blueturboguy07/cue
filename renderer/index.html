@@ -52,6 +52,13 @@
           <!-- Left column: AI responses -->
           <div id="panel-main">
             <div id="messages"></div>
+            <div id="eye-contact-notice" class="hidden">
+              <div id="eye-contact-advice" role="status"></div>
+              <div id="eye-contact-suggestion" class="hidden">
+                <span>Looking far from the camera while reading? Move cue closer and make the answer area narrower.</span>
+                <button id="eye-contact-move" class="s-action" type="button">Move cue under the camera</button>
+              </div>
+            </div>
 
             <div id="action-row">
               <button class="act act-primary" data-mode="say"
@@ -118,6 +125,7 @@
         <button class="s-tab" data-tab="resume">📄 Résumé</button>
         <button class="s-tab" data-tab="style">✨ Style</button>
         <button class="s-tab" data-tab="appearance">🌗 Appearance</button>
+        <button class="s-tab" data-tab="eye-contact">Eye contact</button>
       </div>
 
       <!-- Tab: publik (first). The publik card comes first; every key and
@@ -304,6 +312,32 @@
         </div>
       </div>
 
+      <section class="s-body s-tab-pane hidden" data-pane="eye-contact" aria-labelledby="eye-contact-heading">
+        <h2 class="s-label" id="eye-contact-heading">Eye contact (AI video effect)</h2>
+        <p class="s-note eye-contact-intro">Adjusts the eyes in your own video so reading from cue looks like looking at the camera. It runs on this computer.</p>
+        <div class="s-field">
+          <label for="eye-contact-enabled">Enable eye contact</label>
+          <input type="checkbox" role="switch" id="eye-contact-enabled" />
+        </div>
+        <div class="s-field">
+          <label for="eye-contact-camera">Camera</label>
+          <select class="s-select compact" id="eye-contact-camera"><option value="">Default camera</option></select>
+        </div>
+        <div class="s-field">
+          <label for="eye-contact-display">Screen with your camera</label>
+          <select class="s-select compact" id="eye-contact-display"><option value="">Automatic</option></select>
+        </div>
+        <div class="s-field">
+          <label for="eye-contact-narrow">Narrow answer area</label>
+          <input type="checkbox" id="eye-contact-narrow" style="width:auto;" />
+        </div>
+        <div id="eye-contact-status" class="s-status eye-contact-status" role="status">Eye contact is off.</div>
+        <div id="cue-camera-settings" class="s-field hidden">
+          <div id="cue-camera-status" role="status">Checking cue Camera.</div>
+          <button id="cue-camera-action" class="s-action" type="button" aria-describedby="cue-camera-status">Install cue Camera</button>
+        </div>
+      </section>
+
       <!-- Under every tab: cue has no menu bar (no Dock icon, a frameless window), so the
            "Check for Updates…" item of publik-updater.cjs is here. Hidden on Linux (manual download). -->
       <div class="s-foot">
@@ -364,5 +398,6 @@
   <script src="tips.js"></script>
   <script src="publik-card.js"></script>
   <script src="renderer.js"></script>
+  <script src="eye-contact.js"></script>
 </body>
 </html>

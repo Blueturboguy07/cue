@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="cue Camera Support" Manufacturer="Publik" Version="$(var.CameraVersion)"
+           UpgradeCode="{518B18AB-3D20-42C2-9F12-81084599AF8D}" Scope="perMachine">
+    <MajorUpgrade Schedule="afterInstallInitialize" DowngradeErrorMessage="A newer cue Camera is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+    <Property Id="CUEUSERSID" Secure="yes" />
+    <Launch Condition="Installed OR CUEUSERSID" Message="Turn on cue Camera from cue to install this component." />
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="PublikFolder" Name="Publik">
+        <Directory Id="CameraFolder" Name="cue Camera">
+          <Component Id="MediaSource" Guid="{57AA67B0-09D6-432D-9EA1-187DA7B2B847}" Bitness="always64">
+            <File Id="CameraDll" Source="$(var.CameraDllPath)" Name="cue_camera_windows.dll" KeyPath="yes" />
+            <RegistryKey Root="HKLM" Key="Software\Classes\CLSID\{5FD5F1DE-B436-43A0-A7E2-C1B993322DC7}\InprocServer32">
+              <RegistryValue Type="string" Value="[#CameraDll]" />
+              <RegistryValue Name="ThreadingModel" Type="string" Value="Both" />
+            </RegistryKey>
+          </Component>
+          <Component Id="CameraOwner" Guid="{C3241EA4-16CC-49A9-AFE8-3C78C20FEDFC}" Bitness="always64">
+            <RegistryValue Root="HKLM" Key="Software\Publik\cue Camera" Name="OwnerSid"
+                           Type="string" Value="[CUEUSERSID]" KeyPath="yes" />
+            <RegistryValue Root="HKLM" Key="Software\Publik\cue Camera" Name="SupportVersion"
+                           Type="string" Value="[ProductVersion]" />
+          </Component>
+        </Directory>
+      </Directory>
+    </StandardDirectory>
+    <Feature Id="Camera" Title="cue Camera Support" Level="1">
+      <ComponentRef Id="MediaSource" />
+      <ComponentRef Id="CameraOwner" />
+    </Feature>
+  </Package>
+</Wix>
