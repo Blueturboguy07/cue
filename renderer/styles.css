@@ -992,3 +992,26 @@ button:focus-visible { outline: 2px solid rgba(96,165,250,0.95); outline-offset:
   border-radius: var(--r-keycap); background: rgba(24,24,27,0.96); border: 1px solid var(--bd-strong); color: #fff;
   font: 12px/1.35 var(--font); white-space: pre-line; box-shadow: 0 4px 14px rgba(0,0,0,0.35); }
 #cue-tip[hidden] { display: none; }
+
+/* Eye contact */
+#settings:has([data-pane="eye-contact"]:not(.hidden)) { width: min(512px, 94vw); }
+#eye-contact-heading { margin: 4px 0 0; color: var(--tx-1); }
+.eye-contact-intro { margin: 0 0 12px; color: var(--tx-2); }
+.eye-contact-status { min-height: 3em; color: var(--tx-2); }
+[data-pane="eye-contact"] .s-field { justify-content: space-between; min-height: 30px; color: var(--tx-2); font-size: 13px; }
+[data-pane="eye-contact"] select { max-width: 58%; text-overflow: ellipsis; }
+[data-pane="eye-contact"] input[type="checkbox"] { flex: none; }
+#eye-contact-enabled {
+  appearance: none; position: relative; width: 34px; height: 20px; padding: 0; margin: 0;
+  border-radius: var(--r-pill); background: #62616b; cursor: pointer;
+}
+#eye-contact-enabled::before {
+  content: ""; position: absolute; top: 2px; left: 2px; width: 14px; height: 14px;
+  border-radius: 50%; background: white;
+}
+#eye-contact-enabled:checked { background: var(--accent); }
+#eye-contact-enabled:checked::before { transform: translateX(14px); }
+#eye-contact-enabled:focus-visible { outline: 2px solid #bcd4fb; outline-offset: 3px; }
+#eye-contact-notice { margin: 8px 0; color: #bcd4fb; font-size: 12.5px; line-height: 1.45; }
+#eye-contact-suggestion { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; }
+#messages.eye-contact-narrow .ai-text { max-width: 380px; margin-inline: auto; }

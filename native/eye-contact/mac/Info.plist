@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleIdentifier</key><string>com.cue.overlay.camera</string>
+    <key>CFBundleExecutable</key><string>com.cue.overlay.camera</string>
+    <key>CFBundleName</key><string>cue Camera</string>
+    <key>CFBundlePackageType</key><string>SYSX</string>
+    <key>CFBundleVersion</key><string>2</string>
+    <key>CFBundleShortVersionString</key><string>1.0</string>
+    <key>LSMinimumSystemVersion</key><string>13.0</string>
+    <key>NSSystemExtensionUsageDescription</key><string>cue Camera makes your eye contact video available to video call apps.</string>
+    <key>CMIOExtension</key>
+    <dict>
+        <key>CMIOExtensionMachServiceName</key><string>TEAMID.com.cue.overlay.camera.service</string>
+    </dict>
+</dict>
+</plist>

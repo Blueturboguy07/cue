@@ -1,0 +1,7 @@
+[workspace]
+members = ["crates/core", "crates/runtime"]
+exclude = ["crates/camera-sink", "win"]
+resolver = "2"
+
+[workspace.package]
+edition = "2024"

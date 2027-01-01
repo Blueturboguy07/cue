@@ -1,0 +1,6 @@
+[workspace]
+
+[package]
+name = "pass-output-temp-persist-noclobber"
+version = "0.1.0"
+edition = "2021"

@@ -1,0 +1,10 @@
+[workspace]
+
+[package]
+name = "fail-winsock-direct-feature"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+tempfile = { path = "deps/tempfile" }
+windows-sys = { path = "deps/windows-sys", features = ["Win32_Networking_WinSock"] }

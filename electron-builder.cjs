@@ -48,7 +48,10 @@ module.exports = {
   // launch, in a build that ran fine from source.
   files: ["main.js", "preload.js", "publik-updater.cjs", "publik-update-verify.cjs", "src/**/*", "renderer/**/*", "vendor/**/*"],
   directories: { buildResources: "build-resources" },
-  afterPack: "scripts/after-pack.js",
+  afterPack: async (context) => {
+    require("./scripts/package-eye-contact")(context);
+    await require("./scripts/after-pack")(context);
+  },
   mac: {
     // ONE universal app (arm64 + x86_64) since blind test r2: cue-<version>-mac-universal.zip runs on
     // every Mac, so a user cannot pick the wrong file. electron-builder packs an x64 and an arm64 app
@@ -75,7 +78,7 @@ module.exports = {
       LSUIElement: true,
       NSMicrophoneUsageDescription:
         "cue transcribes your microphone so it can help you in conversations.",
-      NSCameraUsageDescription: "cue does not use the camera.",
+      NSCameraUsageDescription: "cue uses your selected camera when you enable the Eye contact video effect.",
       NSAudioCaptureUsageDescription:
         "cue captures system audio to transcribe the other participant in a call.",
     },

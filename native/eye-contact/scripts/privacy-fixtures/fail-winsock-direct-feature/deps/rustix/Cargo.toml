@@ -1,0 +1,12 @@
+[package]
+name = "rustix"
+version = "1.0.0"
+edition = "2021"
+
+[features]
+default = []
+fs = ["windows-sys/Win32_Networking_WinSock"]
+net = ["windows-sys/Win32_Networking_WinSock"]
+
+[dependencies]
+windows-sys = { path = "../windows-sys", default-features = false }

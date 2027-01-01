@@ -76,6 +76,7 @@ TAG="v$VERSION"
 case "$TAG" in *arm64*) die "a tag must not contain arm64 (docs/updates.md)" ;; esac
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+source "$ROOT/scripts/mac-release-signing.sh"
 cd "$ROOT"
 WORK="${PUBLIK_RELEASE_WORK:-${TMPDIR:-/tmp}/publik-release-$APP-$TAG}"
 MIN_FREE_MB="${PUBLIK_RELEASE_MIN_FREE_MB:-1500}"
@@ -139,10 +140,20 @@ for t in gh git node npx codesign xcrun ditto security shasum openssl python3 li
 done
 gh auth status >/dev/null 2>&1 || die "gh is not logged in"
 IDS="$(security find-identity -v -p codesigning)"
-grep -qF "\"$SIGN_ID\"" <<<"$IDS" || die "the keychain has no \"$SIGN_ID\""
+SIGN_CERT="$(awk -v name="\"$SIGN_ID\"" 'index($0, name) { print $2 }' <<<"$IDS")"
+[[ "$SIGN_CERT" =~ ^[A-F0-9]{40}$ ]] || die "expected exactly one valid signing identity named $SIGN_ID"
 security find-generic-password -s "$KEY_SERVICE" -a mann-private >/dev/null 2>&1 || die "the keychain has no $KEY_SERVICE/mann-private"
 security find-generic-password -s "$KEY_SERVICE" -a mann-password >/dev/null 2>&1 || die "the keychain has no $KEY_SERVICE/mann-password"
 test -f "$ENT" || die "$ENT is missing"
+CAMERA_PROFILE="${CUE_CAMERA_PROFILE:-$HOME/Library/Application Support/cue-release/cue-camera.provisionprofile}"
+CAMERA_WORK=""
+if [ -n "${CUE_CAMERA_PROFILE:-}" ] || [ -e "$CAMERA_PROFILE" ] || [ -L "$CAMERA_PROFILE" ]; then
+  CAMERA_WORK="$WORK/camera-profile"
+  prepare_camera_profile "$CAMERA_PROFILE" "$CAMERA_WORK" || die "cannot validate cue Camera profile: $CAMERA_PROFILE"
+  ok "cue Camera profile matches the host and signing certificate"
+else
+  say "no cue Camera provisioning profile: shipping the Eye contact preview"
+fi
 ok "tools, signing identity, update key and notary profile name present; work folder $WORK ($(free_mb) MB free)"
 
 # ---------------------------------------------------------------- 1. checks
@@ -209,7 +220,7 @@ if [ -n "$REL_JSON" ]; then
   git merge-base --is-ancestor "$SHA" "$HEAD_SHA" 2>/dev/null || die "the draft $TAG targets $SHA, which is not on $BRANCH"
   [ "$(git show "$SHA:package.json" | node -p 'JSON.parse(require("fs").readFileSync(0, "utf8")).version')" = "$VERSION" ] \
     || die "the commit $SHA of the draft $TAG is not version $VERSION"
-  APP_CHANGES="$(git diff --name-only "$SHA" "$HEAD_SHA" -- . ':(exclude)scripts/publik-release.sh' ':(exclude)docs' ':(exclude).github')"
+  APP_CHANGES="$(git diff --name-only "$SHA" "$HEAD_SHA" -- . ':(exclude)scripts/publik-release.sh' ':(exclude)scripts/mac-release-signing.sh' ':(exclude)docs' ':(exclude).github')"
   [ -z "$APP_CHANGES" ] || die "app files changed after $SHA, the commit of the draft $TAG ($(tr '\n' ' ' <<<"$APP_CHANGES")): delete the draft and release a new version"
   [ "$SHA" = "$HEAD_SHA" ] || say "resume: the release stays on $SHA; the commits after it change only the release tooling"
 fi
@@ -348,6 +359,8 @@ check_mac_app() { # <app> <arch>: every check of a final macOS app; returns 1 on
   dv="$(codesign -dvv "$app" 2>&1)"
   grep -qxF "Authority=$SIGN_ID" <<<"$dv" && grep -qxF "TeamIdentifier=$TEAM" <<<"$dv" && grep -q 'flags=.*runtime' <<<"$dv" \
     && ok "$arch: signed by $SIGN_ID, hardened runtime" || { bad "$arch: signer/runtime: $(grep -E '^(Authority|TeamIdentifier|CodeDirectory)' <<<"$dv" | tr '\n' ' ')"; fails=1; }
+  check_signed_camera "$app" "$lipo_want" "$CAMERA_WORK" &&
+    ok "$arch: Eye contact binaries and cue Camera signing configuration" || { bad "$arch: Eye contact binary or cue Camera signature, profile or entitlements"; fails=1; }
   dr="$(codesign -d -r- "$app" 2>&1 | sed -n 's/^designated => //p')"
   [ "$dr" = "$EXPECTED_DR" ] && ok "$arch: designated requirement as every release (TCC grants keep)" || { bad "$arch: designated requirement $dr"; fails=1; }
   xcrun stapler validate "$app" >/dev/null 2>&1 && ok "$arch: stapler validate" || { bad "$arch: no stapled ticket"; fails=1; }
@@ -362,23 +375,6 @@ check_mac_app() { # <app> <arch>: every check of a final macOS app; returns 1 on
 }
 
 # ---------------------------------------------------------------- 4. macOS: sign, notarize, staple, zip
-sign_app() { # <app>: inner code first (loose Mach-O files, then nested bundles, deepest first), then the app
-  local app="$1" f b n=0
-  sig() {
-    local out
-    out="$(codesign --force --sign "$SIGN_ID" --options runtime --timestamp --entitlements "$ENT" "$1" 2>&1)" || die "codesign failed on $1: $out"
-  }
-  while IFS= read -r f; do
-    [ -L "$f" ] && continue
-    case "$(file -b "$f")" in *Mach-O*) ;; *) continue ;; esac
-    case "$f" in *.app/Contents/MacOS/*) continue ;; esac
-    case "$(dirname "$f")" in *.framework/Versions/[A-Z]) continue ;; esac
-    sig "$f"; n=$((n + 1))
-  done < <(find "$app/Contents" -type f | awk -F/ '{ print NF "\t" $0 }' | sort -rn | cut -f2-)
-  while IFS= read -r b; do sig "$b"; done < <(find "$app/Contents" -type d \( -name '*.framework' -o -name '*.app' \) | awk -F/ '{ print NF "\t" $0 }' | sort -rn | cut -f2-)
-  sig "$app"
-  say "signed $n loose Mach-O files, the nested bundles and the app"
-}
 for ARCH in $ARCHES; do
   ZIP="$(mac_zip "$ARCH")"
   if has "$ZIP"; then ok "$ZIP is on the draft already"; continue; fi
@@ -391,7 +387,7 @@ for ARCH in $ARCHES; do
   A="$D/x/$APP.app"
   test -d "$A" || die "no $APP.app in the $ARCH artifact"
   [ "$(plist "$A" CFBundleShortVersionString)" = "$VERSION" ] || die "$ARCH app from CI is $(plist "$A" CFBundleShortVersionString)"
-  sign_app "$A"
+  sign_app "$A" "$SIGN_CERT" "$CAMERA_WORK"
   codesign --verify --deep --strict "$A" || die "$ARCH: codesign --verify failed after signing"
   ditto -c -k --keepParent "$A" "$D/notarize.zip"
   say "notarizing $ARCH (xcrun notarytool submit --keychain-profile $NOTARY_PROFILE --wait)"

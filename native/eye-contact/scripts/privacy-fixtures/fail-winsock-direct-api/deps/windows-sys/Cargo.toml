@@ -1,0 +1,9 @@
+[package]
+name = "windows-sys"
+version = "0.59.0"
+edition = "2021"
+
+[features]
+default = []
+Win32_Networking_WinSock = []
+Win32_Networking_WinHttp = []

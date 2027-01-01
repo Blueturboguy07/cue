@@ -1,0 +1,10 @@
+[workspace]
+
+[package]
+name = "fail-winsock-other-dep"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+tempfile = { path = "deps/tempfile" }
+sneaky-helper = { path = "deps/sneaky-helper" }

@@ -42,6 +42,22 @@ done < <(find "$app" -type f -print0)
 [ "$n" -gt 0 ] || bad "no Mach-O file found in $app"
 echo "Mach-O files: $n, each with $want"
 
+section "Eye contact and cue Camera payload"
+eye="$app/Contents/Resources/eye-contact"
+camera="$app/Contents/Library/SystemExtensions/com.cue.overlay.camera.systemextension"
+for f in "$eye/cue-eye" "$eye/libonnxruntime.dylib" "$app/Contents/Resources/cue-camera-activation.node" \
+  "$camera/Contents/MacOS/com.cue.overlay.camera"; do
+  [ "$(archs "$f")" = "$want" ] || { bad "${f#"$app"/} missing or does not carry both slices"; continue; }
+  echo "-- lipo -archs ${f#"$app"/}: $(lipo -archs "$f")"
+  for arch in arm64 x86_64; do
+    echo "-- otool -L -arch $arch ${f#"$app"/}"
+    otool -L -arch "$arch" "$f" || bad "otool could not read ${f#"$app"/} ($arch)"
+  done
+done
+[ "$(plutil -extract CMIOExtension.CMIOExtensionMachServiceName raw -o - "$camera/Contents/Info.plist")" = \
+  R5R3ZS54LV.com.cue.overlay.camera.service ] || bad "camera extension was not built for the release team"
+[ ! -e "$app/Contents/embedded.provisionprofile" ] || bad "unsigned artifact has a provisioning profile"
+
 section "2. whisper runtime files, libraries and minimum macOS"
 ls -l "$rt"
 test -x "$server" || bad "whisper-server is not executable"
@@ -106,7 +122,7 @@ help_ok() { # <arch>
 }
 help_ok arm64
 CUE_WHISPER_RUNTIME="$rt" node scripts/verify-whisper-runtime.js || bad "scripts/verify-whisper-runtime.js failed on the packed runtime"
-if ! arch -x86_64 /usr/bin/true 2>/dev/null; then
+if [ "${CUE_SKIP_ROSETTA_INSTALL:-0}" != 1 ] && ! arch -x86_64 /usr/bin/true 2>/dev/null; then
   echo "Rosetta 2 is not on this runner: installing it (no window, command line only)"
   sudo softwareupdate --install-rosetta --agree-to-license >/dev/null 2>&1 || true
 fi

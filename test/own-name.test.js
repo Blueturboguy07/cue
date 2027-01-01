@@ -27,17 +27,26 @@ function sources() {
 
 // "Microsoft" is correct in a registry path, in the name of the meeting app and in a check for an open browser.
 const ALLOWED = [/Software\\+Microsoft\\+Windows/gi, /Microsoft\\Windows\\/gi, /Microsoft Teams/g, /Microsoft Edge\.app/g];
+// The official download addresses of the pinned dependencies, each exactly, and only in the script that stages them.
+const STAGE = 'scripts/stage-eye-contact.js';
+const DOWNLOADS = [
+  /https:\/\/github\.com\/microsoft\/onnxruntime\/releases\/download\/v\$\{ortVersion\}\/\$\{name\}\.tgz`/g,
+  /`\$\{nuget\}\/microsoft\.ml\.onnxruntime\.directml\/\$\{ortVersion\}\/microsoft\.ml\.onnxruntime\.directml\.\$\{ortVersion\}\.nupkg`/g,
+  /`\$\{nuget\}\/microsoft\.ai\.directml\/1\.15\.4\/microsoft\.ai\.directml\.1\.15\.4\.nupkg`/g,
+];
 const OTHER_NAMES = /microsoft|edge ?update|msedge|runtime ?broker|searchhost|searchindexer|svchost|dllhost|conhost|taskhostw|ctfmon|csrss|audiodg|explorer\.exe|chrome\.exe|onedrive|WindowServer|mdworker|gnome-shell/i;
 
 test('no file of the app or of its build has the name of another program', () => {
   const found = [];
   for (const file of sources()) {
     read(file).split('\n').forEach((line, i) => {
-      const rest = ALLOWED.reduce((text, re) => text.replace(re, ''), line);
+      const rest = [...ALLOWED, ...(file === STAGE ? DOWNLOADS : [])].reduce((text, re) => text.replace(re, ''), line);
       if (OTHER_NAMES.test(rest)) found.push(`${file}:${i + 1}: ${line.trim().slice(0, 120)}`);
     });
   }
   assert.deepEqual(found, []);
+  // `nuget` in those addresses is the official package host.
+  assert.match(read(STAGE), /^const nuget = 'https:\/\/api\.nuget\.org\/v3-flatcontainer';$/m);
 });
 
 test('the name comes from package.json only: nothing sets another name while cue runs', () => {

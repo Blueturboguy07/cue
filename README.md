@@ -30,6 +30,8 @@ cue floats a small glass panel on top of everything. It takes **three separate i
 | **Solve a coding problem** | `⌘` `H` (macOS) or `Ctrl` `H` (Windows) | your screen only |
 | **Smart** toggle | pill in the box | switches to a smarter (slower) model |
 
+**Eye contact (AI video effect)** adds an optional local camera preview on supported macOS and Windows versions. Turn it on in Settings to adjust how your eyes appear while reading. It may need camera permission.
+
 It's a copilot for **live meetings** ("what do I say to that?") and **coding problems** (screenshot → full solution), and it's designed to be **invisible in screen shares** so it stays your private assistant.
 
 ### Platform support
@@ -294,6 +296,8 @@ Run `xattr -cr /Applications/cue.app` in Terminal once (see Install → Option A
 - In Local transcription mode, microphone and meeting audio stay on your computer. In cloud transcription modes, audio is sent only to the selected speech provider.
 - Audio utterances and the current transcript stay in memory; Cue does not write captured audio to disk. Downloaded local model files remain on disk until you delete them.
 - Screenshots are sent to your selected chat provider only when a feature needs the screen.
+
+- **Eye contact (AI video effect)** is off by default. On macOS 13+ and Windows 11, enable it under Settings to adjust your eyes in your own video while you read. Cue processes the video and gaze on your computer and does not save, log, or upload them. The preview runs locally. The current helper cannot send video to the cue Camera virtual camera.
 
 ### Bug reports
 

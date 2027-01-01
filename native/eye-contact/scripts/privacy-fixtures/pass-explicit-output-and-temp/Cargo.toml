@@ -1,0 +1,6 @@
+[workspace]
+
+[package]
+name = "pass-explicit-output-and-temp"
+version = "0.1.0"
+edition = "2021"

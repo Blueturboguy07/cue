@@ -1,0 +1,19 @@
+[package]
+name = "cue-camera-windows"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+cue-camera-sink = { path = "../crates/camera-sink" }
+windows-core = "0.62"
+windows = { version = "0.62", features = [
+    "Win32_Media_KernelStreaming",
+
+    "Win32_Media_MediaFoundation",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Variant",
+] }

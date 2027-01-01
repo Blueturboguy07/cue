@@ -1,0 +1,6 @@
+[workspace]
+
+[package]
+name = "fail-live-starts-ffmpeg"
+version = "0.1.0"
+edition = "2021"
