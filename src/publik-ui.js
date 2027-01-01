@@ -67,6 +67,7 @@ function isSafePublikLink(url) {
 function safeLink(url) { return isSafePublikLink(url) ? url : null; }
 
 function formatMicros(micros) {
+  if (micros === null) return ''; // not known yet, not $0.00
   const n = Number(micros);
   if (!Number.isFinite(n)) return '';
   return n !== 0 && Math.abs(n) < 10000 ? `$${(n / 1e6).toFixed(4)}` : `$${(n / 1e6).toFixed(2)}`;
@@ -266,29 +267,59 @@ function describeGatewayError({ status, body, model, retryAfter } = {}) {
   return null;
 }
 
+function hasPlan(p) {
+  const w = (p && p.wallet) || {};
+  // Only a plan has a budget. Response headers can name it before GET /wallet names the plan.
+  return (!!w.planId && w.planId !== 'none') || w.weekBudgetMicros > 0;
+}
+
+/** A plan is said as a share, never as money. Bought extra credit has no amount either. */
+function planWords(p) {
+  const w = p.wallet || {};
+  const extra = w.packRemainingMicros > 0;
+  // The same math as `used_percent` of GET /wallet.
+  if (w.weekBudgetMicros) {
+    const pct = Math.min(100, Math.max(0, Math.round(((w.weekUsedMicros || 0) / w.weekBudgetMicros) * 100)));
+    return `${pct}% of your plan used${extra ? ', and you have extra credit' : ''}`;
+  }
+  return `Your publik plan is active${extra ? ', and you have extra credit' : ''}`;
+}
+
+/** The line over the plan page that cue opens after a 402. A plan that ran out needs no free trial. */
+function planOfferText(p) {
+  return hasPlan(p)
+    ? 'Not enough is left in your publik plan. Add credit on publikhq.com/wallet, or use your own key in Settings.'
+    : 'Your publik balance is used up. Start the 7-day free trial or pick a plan to keep using cue.';
+}
+
+/** The publik part of the overlay's status line. */
+function footLabel(p) {
+  if (!p.connected) return 'not set up';
+  if (hasPlan(p)) return planWords(p);
+  const label = formatMicros(p.balanceMicros);
+  return label ? `balance ${label}` : 'connected';
+}
+
 /**
  * The settings-panel status line (R21 §4.1).
  *   anonymous, unlinked (starter is always $0.00): "Ready · $0.18 left"
- *   claimed:   "Linked to your publik account · $3.12 left · 26% of your plan used · Resets Thu 12:04"
+ *   plan:      "Linked to your publik account · 26% of your plan used · Resets Thu 12:04"
  *   claimed, no plan: "... · $3.12 left"
- * Use is a share of the plan, never money (owner, Dec 31 2026).
+ * With a plan, use is a share of the plan, never money (owner, Dec 31 2026).
  */
 function balanceLine(p, now = Date.now()) {
   if (!p || !p.connected) return '';
   const w = p.wallet || {};
+  if (hasPlan(p)) {
+    const reset = w.weekBudgetMicros ? formatResetTime(w.weekResetsAt, now) : '';
+    return ['Linked to your publik account', planWords(p), reset && `Resets ${reset}`].filter(Boolean).join(' · ');
+  }
   const left = formatMicros(p.balanceMicros === null || p.balanceMicros === undefined ? w.balanceMicros : p.balanceMicros);
   if (!left) return 'Ready';
   if ((w.claimState || p.claimState) !== 'claimed') {
     return p.starterMicros > 0 ? 'Ready · free starter usage available' : `Ready · ${left} left`;
   }
-  const parts = ['Linked to your publik account', `${left} left`];
-  if (w.weekBudgetMicros) {
-    // The same math as `used_percent` of GET /wallet.
-    parts.push(`${Math.min(100, Math.max(0, Math.round(((w.weekUsedMicros || 0) / w.weekBudgetMicros) * 100)))}% of your plan used`);
-    const reset = formatResetTime(w.weekResetsAt, now);
-    if (reset) parts.push(`Resets ${reset}`);
-  }
-  return parts.join(' · ');
+  return `Linked to your publik account · ${left} left`;
 }
 
 // ---- CONTRACT §12: the in-app CTA ----------------------------------------
@@ -298,6 +329,7 @@ function balanceLine(p, now = Date.now()) {
 
 /** The card's balance line. Free starter use has no amount; a balance does. */
 function starterLine(p) {
+  if (hasPlan(p)) return planWords(p);
   const starter = Number(p && p.starterMicros) || 0;
   const balance = p && p.balanceMicros !== null && p.balanceMicros !== undefined ? Number(p.balanceMicros) : null;
   if (starter > 0) return COPY.cta.starter;
@@ -509,7 +541,7 @@ module.exports = {
   ownKeyFailedMessage,
   PUBLIK_PROVIDER, PROVIDER_LABEL, DEFAULT_BASE_URL, DEFAULT_MODELS, TIER_NAMES, LINKS, COPY, KEY_RE,
   normalizeWallet, readGatewayHeaders,
-  describeGatewayError, balanceLine, isSafePublikLink, formatMicros, formatResetTime, osName, pickModels,
+  describeGatewayError, balanceLine, footLabel, planOfferText, isSafePublikLink, formatMicros, formatResetTime, osName, pickModels,
   starterLine, ctaView, settingsCta, lowStarterNotice, statusLine, resolveOpenTarget, markCardSeen, isInstallFinished,
   LOW_STARTER_FRACTION,
   failureKind, failureFields, plainProblem, notReadyMessage, ownProviderNotReadyMessage

@@ -232,7 +232,7 @@ test('Move to Applications wiring: after the update check (the proof never sees 
 
 test('D3 check fixes: the plan line stays while the page is open, the page leaves it in view, the answer keeps its link', () => {
   const offer = /async function offerPlanNow\([\s\S]*?\n\}/.exec(main)[0];
-  assert.match(offer, /send\('status', \{ message: PLAN_OFFER_TEXT, persist: true \}\);\n\s+const bounds = await planViewBounds\(\);/);
+  assert.match(offer, /send\('status', \{ message: publik\.planOfferText\(store\.getSettings\(\)\.publik\), persist: true \}\);\n\s+const bounds = await planViewBounds\(\);/);
   assert.match(offer, /openSignInView\(inside, \{ parent: [^}]+, modal: false, bounds \}\)/);
   assert.match(renderer, /if \(!persist\) statusTimer = setTimeout\(hide, buttons\.length \? 30000 : 11000\);/);
   assert.match(renderer, /showStatus\(message, action && action\.kind \? publikActionButton\(action\) : undefined, \{ persist: !!persist \}\);/);
@@ -258,7 +258,7 @@ test('D3 check fixes: the plan line stays while the page is open, the page leave
 });
 
 test('D3: no balance opens the plan page at once, names the 7-day free trial and no amount, at most once in 10 minutes', () => {
-  const text = /const PLAN_OFFER_TEXT = '([^']+)';/.exec(main)[1];
+  const text = require('../src/publik-ui').planOfferText({});
   assert.match(text, /7-day free trial/);
   assert.doesNotMatch(text, /\$|\d+(\.\d+)? ?(USD|dollars?)/i);
   const ctx = {};

@@ -222,7 +222,7 @@ test('balanceLine renders the anonymous, claimed-with-plan and claimed-no-plan f
   assert.equal(publik.balanceLine({ connected: true, balanceMicros: 180000, starterMicros: 0, wallet: { claimState: 'anonymous' } }), 'Ready · $0.18 left');
   const now = Date.parse('2026-09-22T12:00:00Z');
   const plan = publik.balanceLine({ connected: true, balanceMicros: 3120000, wallet: { claimState: 'claimed', weekUsedMicros: 1200000, weekBudgetMicros: 4620000, weekResetsAt: '2026-09-25T17:04:11Z' } }, now);
-  assert.match(plan, /^Linked to your publik account · \$3\.12 left · 26% of your plan used · Resets \w{3} \d\d:\d\d$/);
+  assert.match(plan, /^Linked to your publik account · 26% of your plan used · Resets \w{3} \d\d:\d\d$/);
   assert.equal(publik.balanceLine({ connected: true, balanceMicros: 3120000, wallet: { claimState: 'claimed', weekUsedMicros: 680000, weekBudgetMicros: null } }), 'Linked to your publik account · $3.12 left');
   // Use is never money (owner, Dec 31 2026), and the texts promise no list of charges.
   assert.doesNotMatch(publik.COPY.cost, /every charge/);

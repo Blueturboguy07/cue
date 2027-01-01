@@ -1443,7 +1443,6 @@ function publikState() {
     starterMicros: p.starterMicros || 0,
     balanceMicros: p.balanceMicros,
     balanceAt: p.balanceAt || 0,
-    balanceLabel: publik.formatMicros(p.balanceMicros),
     wallet,
     disclosureAccepted: p.disclosureAccepted || 0,
     disclosureVersion: publikBuild.disclosureVersion,
@@ -1464,6 +1463,7 @@ function publikState() {
     links: publik.LINKS
   };
   view.line = publik.balanceLine(view);
+  view.footLabel = publik.footLabel(view);
   // The status sentence on the settings card (the gateway's last answer wins
   // over the fixed revoked/disconnected copy), computed here so the renderer
   // only paints.
@@ -1674,7 +1674,6 @@ function openPublikLink(url) {
 // person who closes it sees the hint of before (the 402 sentence with its link; for transcription also
 // "Or pick Local in Settings > Audio"). At most one offer per PLAN_OFFER_QUIET_MS, never two at once, and
 // only an embedded page: no browser opens by itself.
-const PLAN_OFFER_TEXT = 'Your publik balance is used up. Start the 7-day free trial or pick a plan to keep using cue.';
 const PLAN_OFFER_QUIET_MS = 10 * 60 * 1000;
 const PUBLIK_PAGE_ORIGIN = process.env.PUBLIK_ORIGIN || 'https://publikhq.com'; // same origin as src/publik.js
 let planOfferOpen = false;
@@ -1711,7 +1710,7 @@ async function offerPlanNow({ restoreStatus = null } = {}) {
     if (!inside) { recordEvent({ level: 'warn', event: 'plan_offer_skipped', msg: 'no embedded plan page', frame: 'offerPlanNow', context: {} }); return false; }
     recordEvent({ level: 'info', event: 'plan_offer_opened', msg: '', frame: 'offerPlanNow', context: {} });
     // The line stays while the page is open, and the page opens where it leaves the line in view.
-    send('status', { message: PLAN_OFFER_TEXT, persist: true });
+    send('status', { message: publik.planOfferText(store.getSettings().publik), persist: true });
     const bounds = await planViewBounds();
     const { result } = openSignInView(inside, { parent: win && !win.isDestroyed() ? win : null, modal: false, bounds });
     await result.catch(() => {});
