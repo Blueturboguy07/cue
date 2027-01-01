@@ -21,7 +21,7 @@ test('plan: every place shows the share and no dollar amount', () => {
 });
 
 test('plan with bought credit: says so without an amount', () => {
-  everywhere(plan({}, { packRemainingMicros: 2_000_000 })).forEach((s) => assert.match(s, /26% of your plan used and extra credit/));
+  everywhere(plan({}, { packRemainingMicros: 2_000_000 })).forEach((s) => assert.match(s, /26% of your plan used, and you have extra credit/));
 });
 
 test('plan without a share: words, no number', () => {
@@ -33,6 +33,18 @@ test('plan almost used up: a warning without an amount', () => {
   const v = card.cardView(plan({ balanceMicros: 100_000 }), 'publik');
   assert.equal(v.warn, true);
   assert.equal(v.status, 'Your publik plan is almost used up.');
+});
+
+test('plan used up: no place says "almost", and the plan offer promises no free trial', () => {
+  const used = plan({ balanceMicros: 0 }, { weekUsedMicros: 4_620_000 });
+  assert.equal(card.cardView(used, 'publik').status, 'Your publik plan is used up.');
+  assert.match(ui.planOfferText(used), /publik plan/);
+  assert.doesNotMatch(ui.planOfferText(used), /free trial|pick a plan|\$/);
+  assert.match(ui.planOfferText(plan({}, { planId: 'none', weekBudgetMicros: 0 })), /7-day free trial/);
+});
+
+test('the balance is not known yet: no "$0.00"', () => {
+  assert.equal(ui.footLabel({ connected: true, balanceMicros: null, wallet: null }), 'connected');
 });
 
 test('no plan: the balance stays in dollars', () => {

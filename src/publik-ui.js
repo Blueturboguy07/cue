@@ -67,6 +67,7 @@ function isSafePublikLink(url) {
 function safeLink(url) { return isSafePublikLink(url) ? url : null; }
 
 function formatMicros(micros) {
+  if (micros === null) return ''; // not known yet, not $0.00
   const n = Number(micros);
   if (!Number.isFinite(n)) return '';
   return n !== 0 && Math.abs(n) < 10000 ? `$${(n / 1e6).toFixed(4)}` : `$${(n / 1e6).toFixed(2)}`;
@@ -279,9 +280,16 @@ function planWords(p) {
   // The same math as `used_percent` of GET /wallet.
   if (w.weekBudgetMicros) {
     const pct = Math.min(100, Math.max(0, Math.round(((w.weekUsedMicros || 0) / w.weekBudgetMicros) * 100)));
-    return `${pct}% of your plan used${extra ? ' and extra credit' : ''}`;
+    return `${pct}% of your plan used${extra ? ', and you have extra credit' : ''}`;
   }
   return `Your publik plan is active${extra ? ', and you have extra credit' : ''}`;
+}
+
+/** The line over the plan page that cue opens after a 402. A plan that ran out needs no free trial. */
+function planOfferText(p) {
+  return hasPlan(p)
+    ? 'Not enough is left in your publik plan. Add credit on publikhq.com/wallet, or use your own key in Settings.'
+    : 'Your publik balance is used up. Start the 7-day free trial or pick a plan to keep using cue.';
 }
 
 /** The publik part of the overlay's status line. */
@@ -533,7 +541,7 @@ module.exports = {
   ownKeyFailedMessage,
   PUBLIK_PROVIDER, PROVIDER_LABEL, DEFAULT_BASE_URL, DEFAULT_MODELS, TIER_NAMES, LINKS, COPY, KEY_RE,
   normalizeWallet, readGatewayHeaders,
-  describeGatewayError, balanceLine, footLabel, isSafePublikLink, formatMicros, formatResetTime, osName, pickModels,
+  describeGatewayError, balanceLine, footLabel, planOfferText, isSafePublikLink, formatMicros, formatResetTime, osName, pickModels,
   starterLine, ctaView, settingsCta, lowStarterNotice, statusLine, resolveOpenTarget, markCardSeen, isInstallFinished,
   LOW_STARTER_FRACTION,
   failureKind, failureFields, plainProblem, notReadyMessage, ownProviderNotReadyMessage
