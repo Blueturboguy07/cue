@@ -140,10 +140,14 @@ test('a second camera list does not start the camera again', async (t) => {
   assert.strictEqual(s.app.view.phase, 'running');
 });
 
+// The stand-in gets this list in one environment variable, which Linux caps at 131072 bytes. About 100 KB stays
+// under that and is still more than one 65536 byte pipe read.
 test('camera names split across reads arrive unchanged', async (t) => {
-  const cameras = Array.from({ length: 300 }, (_, i) => ({ id: `c${i}`, name: '\u20ac'.repeat(150) }));
+  const cameras = Array.from({ length: 210 }, (_, i) => ({ id: `c${i}`, name: '\u20ac'.repeat(150) }));
   const s = await (await session(t, { cameras, settings: { camera: 'c0' } })).running();
-  assert.strictEqual(s.app.view.cameras.length, 300);
+  const bytes = Buffer.byteLength(JSON.stringify(cameras));
+  assert.ok(bytes > 90000 && bytes < 120000, `the list is ${bytes} bytes`);
+  assert.strictEqual(s.app.view.cameras.length, 210);
   assert.deepStrictEqual(s.app.view.cameras.filter((c) => c.name !== '\u20ac'.repeat(150)).map((c) => c.id), []);
 });
 
