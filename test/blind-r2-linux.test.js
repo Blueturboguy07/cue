@@ -48,5 +48,7 @@ test('Windows: opening a Settings pane lets Settings come in front of cue until 
   const fn = main.slice(main.indexOf("ipcMain.on('open-pane'"), main.indexOf('\n});\n', main.indexOf("ipcMain.on('open-pane'")));
   assert.ok(fn.includes("!/^(ms-settings:|x-apple\\.systempreferences:)/.test(url)) return;"), fn);
   assert.ok(fn.includes("win.setAlwaysOnTop(false);"));
-  assert.ok(fn.includes("win.once('focus', () => { if (win && !win.isDestroyed()) win.setAlwaysOnTop(true, 'screen-saver', 1); });"));
+  // A press on cue gives it no focus any more (src/panel-keyboard.js): the press itself brings it on top again.
+  assert.ok(fn.includes('steppedBack = true;'));
+  assert.ok(main.includes("if (steppedBack) { steppedBack = false; win.setAlwaysOnTop(true, 'screen-saver', 1); }"));
 });
