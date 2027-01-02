@@ -69,8 +69,8 @@
   // minimal, safe markdown: fenced code, bullets, inline code, bold, paragraphs
   function renderMarkdown(text) {
     const lines = text.split('\n');
-    let html = '', inCode = false, inList = false, buf = [];
-    const flushP = () => { if (buf.length) { html += '<p>' + inline(buf.join(' ')) + '</p>'; buf = []; } };
+    let html = '', inCode = false, inList = false, buf = [], step = false;
+    const flushP = () => { if (buf.length) { html += (step ? '<p class="md-step">' : '<p>') + inline(buf.join(' ')) + '</p>'; buf = []; } step = false; };
     // Bold, then italics (*a* or _a_), so no raw "*" marks show (blind test r2 #37, r2b #24).
     const inline = (s) => esc(s)
       .replace(/`([^`]+)`/g, '<code>$1</code>')
@@ -88,6 +88,8 @@
       // "# Title" to "###### Title": a bold heading line, never raw "#" marks (blind test r2 #37, r2b #24).
       if (/^\s*#{1,6}\s+\S/.test(line)) { flushP(); if (inList) { html += '</ul>'; inList = false; } html += '<p class="md-h">' + inline(line.replace(/^\s*#{1,6}\s+/, '').replace(/\s+#+\s*$/, '')) + '</p>'; continue; }
       if (/^\s*[-*]\s+/.test(line)) { flushP(); if (!inList) { html += '<ul>'; inList = true; } html += '<li>' + inline(line.replace(/^\s*[-*]\s+/, '')) + '</li>'; continue; }
+      // "1. " and "A) ": each step and each choice on its own line, with the number or the letter of the model.
+      if (/^\s*(\d{1,2}|[A-H])[.)]\s+\S/.test(line)) { flushP(); if (inList) { html += '</ul>'; inList = false; } step = true; }
       if (line.trim() === '') { flushP(); if (inList) { html += '</ul>'; inList = false; } continue; }
       buf.push(line.trim());
     }
@@ -149,6 +151,24 @@
     }
     keepAnswerStart();
   }
+
+  // Screen mode: three questions about the same picture, under the newest answer. Each press is one normal question.
+  const FOLLOW_UPS = [['hint', 'Hint'], ['others', 'Why not the others'], ['similar', 'Similar question']];
+  function addFollowUps(group) {
+    const row = document.createElement('div');
+    row.className = 'ai-next';
+    const copy = group.querySelector('.ai-copy');
+    if (copy) row.appendChild(copy);
+    for (const [mode, label] of FOLLOW_UPS) {
+      const b = document.createElement('button');
+      b.className = 'ai-copy ai-ask';
+      b.textContent = label;
+      b.addEventListener('click', () => { if (busy) return; setBusy(true); cue.ask({ mode, text: '', followUp: true }); });
+      row.appendChild(b);
+    }
+    group.appendChild(row);
+  }
+  function removeFollowUps() { messages.querySelectorAll('.ai-ask').forEach((b) => b.remove()); }
 
   function finalizeAi() {
     if (!aiEl) return;
@@ -585,6 +605,8 @@
     runMode(wasFromSTT ? 'answerThis' : 'ask', text);
   }
   $('#send-btn').addEventListener('click', send);
+  // Screen mode: a hint before the answer. A question in the box stays there, so that Send gives its answer next.
+  $('#hint-btn').addEventListener('click', () => runMode('hint', input.value.trim()));
   input.addEventListener('keydown', (e) => {
     // Ctrl+Z / Cmd+Z: restore last question if input is empty
     if ((e.metaKey || e.ctrlKey) && e.key === 'z' && !input.value.trim()) {
@@ -1229,7 +1251,7 @@
     appendTranscriptHistoryTurn(channel, text, true); // update sidebar interim
     
     // FIX #12: Show interviewer's interim speech in input area
-    if (channel === 'them' && !input.value.trim()) {
+    if (channel === 'them' && !screenMode && !input.value.trim()) {
       showInterimInInput(text);
     }
   });
@@ -1340,6 +1362,7 @@
   });
   cue.on('llm:start', ({ userBubble, small, category }) => {
     clearExample(); // the first real answer takes the example's place
+    removeFollowUps(); // they are about the newest picture only
     const group = newResponseGroup({ userBubble, category });
     aiEl = document.createElement('div');
     aiEl.className = 'ai-text' + (small ? ' small' : '');
@@ -1374,7 +1397,11 @@
     appendToken(text);
     onAnswerActivity(); // nor is a long answer that is still streaming
   });
-  cue.on('llm:done', () => { finalizeAi(); setBusy(false); });
+  cue.on('llm:done', ({ followUps } = {}) => {
+    const group = aiEl && aiEl.parentNode;
+    finalizeAi(); setBusy(false);
+    if (followUps && screenMode && group) { addFollowUps(group); keepAnswerStart(); }
+  });
   cue.on('llm:error', ({ message, action, secondary }) => {
     if (!aiEl) startAi(true);
     const answerEl = aiEl;
@@ -1395,6 +1422,7 @@
     if (!text || text.trim().length < 2 || /^[?!.,;:\-…]+$/.test(text.trim())) return;
     appendTranscriptHistoryTurn(channel, text, false);
     showHeardLine(channel, text.trim());
+    if (screenMode) return; // the last words of the session that ended: for the history, not for the question box
     // Auto-fill the input box with Them (interviewer) speech
     if (channel === 'them') {
       cancelSoftClear(); // Interviewer is speaking, cancel any pending clear
@@ -2260,6 +2288,34 @@
     }
   }
 
+  // ---- meeting or screen mode (report faf240dd) --------------------------
+  // Main keeps the mode and tells it with the panel's size (panel:size), before the window shows the first time.
+  // styles.css html.screen-mode hides what belongs to a meeting.
+  let screenMode = false;
+  function paintPlaceholder() {
+    const keys = (list) => list.map((k) => `<span class="keycap">${k}</span>`).join('');
+    placeholder.innerHTML = screenMode
+      ? `Ask, or press ${keys(['⏎'])} for the answer`
+      : `Ask about your screen or conversation, or ${keys([ctrlKeys ? 'Ctrl' : '⌘', '⇧', '⏎'])} for Smart assist`;
+  }
+  function applyMode(mode) {
+    screenMode = mode === 'screen';
+    document.documentElement.classList.toggle('screen-mode', screenMode);
+    document.querySelectorAll('[data-panel-mode]').forEach((b) => {
+      const on = (b.dataset.panelMode === 'screen') === screenMode;
+      b.classList.toggle('on', on);
+      b.setAttribute('aria-pressed', on ? 'true' : 'false');
+    });
+    if (settings) settings.panelMode = mode;
+    if (screenMode && inputFromSTT) hardClearSTTFill(); // words from the call, never what the person typed
+    if (!screenMode) removeFollowUps();
+    paintPlaceholder();
+    if (messages.querySelector('.is-example')) showExample();
+  }
+  // The answer is main's: a running session asks first, and the person can keep it.
+  async function setMode(mode) { await cue.panelModeSet(mode).catch(() => {}); }
+  document.querySelectorAll('[data-panel-mode]').forEach((b) => b.addEventListener('click', () => setMode(b.dataset.panelMode)));
+
   // ---- example conversation (matches the reference screenshot) ------------
   function showExample() {
     // Real answers (a resumed meeting's) are never wiped for the example.
@@ -2270,10 +2326,11 @@
     label.className = 'example-label';
     label.textContent = 'Example — your answers show here';
     messages.appendChild(label);
-    addUserBubble('What should I say?');
+    addUserBubble(screenMode ? 'What is 15% of 80?' : 'What should I say?');
     const ai = document.createElement('div');
     ai.className = 'ai-text';
-    ai.textContent = '“A discounted cash flow model values a company by projecting future free cash flows and discounting them to present value using the weighted average cost of capital.”';
+    if (screenMode) ai.innerHTML = renderMarkdown('**12**\n\n1. 10% of 80 is 8.\n2. 5% is half of that, 4.\n3. 8 + 4 = 12.');
+    else ai.textContent = '“A discounted cash flow model values a company by projecting future free cash flows and discounting them to present value using the weighted average cost of capital.”';
     messages.appendChild(ai);
     // Marked so the sign-in prompt can take its place (renderSetupCta).
     messages.querySelectorAll('.example-label, .user-bubble, .ai-text').forEach((el) => el.classList.add('is-example'));
@@ -2399,8 +2456,9 @@
   });
   $('#s-normal-size').addEventListener('click', () => cue.panelNormalSize());
   // The width is the window's (styles.css --main-w); the height comes from main, null = as high as the answer.
-  cue.on('panel:size', ({ h, normal }) => {
+  cue.on('panel:size', ({ h, normal, mode }) => {
     const root = document.documentElement;
+    if (mode && (mode === 'screen') !== screenMode) applyMode(mode);
     root.classList.toggle('own-height', h !== null);
     root.classList.toggle('low-panel', h !== null && h < 460);
     root.style.setProperty('--panel-h', `${h || 0}px`);
@@ -2535,15 +2593,19 @@
   const hideShortcut = ctrlKeys ? '<span class="kbd">Ctrl</span><span class="kbd">⇧</span><span class="kbd">/</span>' : '<span class="kbd">⌘</span><span class="kbd">⇧</span><span class="kbd">/</span>';
   const quitShortcut = ctrlKeys ? '<span class="kbd">Ctrl</span><span class="kbd">⇧</span><span class="kbd">X</span>' : '<span class="kbd">⌘</span><span class="kbd">⇧</span><span class="kbd">X</span>';
   // The macOS setup step (see boot). Each button says its result on itself.
+  // Who uses cue only for the screen chooses it here and gets no step about the microphone or the call.
+  const screenOnlyButton = {
+    label: 'I only use cue for my screen, not in meetings',
+    link: true,
+    action: async () => { await setMode('screen'); renderOnboard(); }
+  };
   function macSetupStep() {
-    return {
-      icon: '🔐',
-      title: 'Screen check and meeting audio',
-      permissions: true,
+    const screenCheck = '<strong>Screen check.</strong> The first time cue looks at your screen, macOS can ask once more: ' +
+      '“cue is requesting to bypass the system private window picker…”. That is the same screen access. ' +
+      'Click <strong>Check screen access</strong> to get that question now, not during a call, and press Allow.';
+    const meeting = {
       body: 'cue has the Microphone and Screen Recording permissions.' +
-        '<ul><li><strong>Screen check.</strong> The first time cue looks at your screen, macOS can ask once more: ' +
-        '“cue is requesting to bypass the system private window picker…”. That is the same screen access. ' +
-        'Click <strong>Check screen access</strong> to get that question now, not during a call, and press Allow.</li>' +
+        '<ul><li>' + screenCheck + '</li>' +
         '<li><strong>Meeting audio</strong> lets cue hear the other people in a call. While it is on, macOS shows its ' +
         'screen-recording indicator in the menu bar, and people who see your shared screen can see it. ' +
         'With it off, cue hears only your microphone.</li></ul>',
@@ -2559,8 +2621,16 @@
           const on = !(settings && settings.meetingAudio);
           await setMeetingAudio(on);
           btn.textContent = on ? 'Meeting audio is on ✓' : 'Turn Meeting audio on';
-        } }
+        } },
+        screenOnlyButton
       ]
+    };
+    return {
+      icon: '🔐',
+      permissions: true,
+      title: () => (screenMode ? 'Screen check' : 'Screen check and meeting audio'),
+      body: () => (screenMode ? 'Screen mode does not use the microphone.<ul><li>' + screenCheck.replace('not during a call', 'not later') + '</li></ul>' : meeting.body),
+      buttons: () => (screenMode ? [meeting.buttons[0]] : meeting.buttons)
     };
   }
   const OB_STEPS = [
@@ -2590,7 +2660,10 @@
     {
       icon: '✨',
       title: 'You’re all set',
-      body: 'How to use cue:<ul><li>' + sayShortcut + ' — <strong>What should I say?</strong> from the conversation</li><li>' + assistShortcut + ' — <strong>Smart assist</strong> with whatever\'s on screen or being said</li><li>Click <strong>Start session</strong> in the top bar to start listening to a meeting</li><li>Type a question and press <span class="kbd">↵</span></li></ul>Reopen this guide anytime by clicking the <strong>help</strong> icon in the top bar.<br>To quit, click <strong>✕</strong> at the right end of the top bar or press ' + quitShortcut + '. To hide or show the panel, click <strong>Hide</strong> / <strong>Show</strong> or press ' + hideShortcut + '.'
+      body: () => 'How to use cue:<ul>' + (screenMode
+        ? '<li>Press <span class="kbd">↵</span> in the empty box: the answer to what is on your screen</li><li>' + assistShortcut + ': the same, from any app</li><li>Type a question and press <span class="kbd">↵</span></li><li><strong>Hint</strong> gives you a hint first</li>'
+        : '<li>' + sayShortcut + ' — <strong>What should I say?</strong> from the conversation</li><li>' + assistShortcut + ' — <strong>Smart assist</strong> with whatever\'s on screen or being said</li><li>Click <strong>Start session</strong> in the top bar to start listening to a meeting</li><li>Type a question and press <span class="kbd">↵</span></li>') +
+        '</ul><strong>Meeting</strong> and <strong>Screen</strong> at the top of the panel change what cue shows. In Screen mode cue does not listen.<br>Reopen this guide anytime by clicking the <strong>help</strong> icon in the top bar.<br>To quit, click <strong>✕</strong> at the right end of the top bar or press ' + quitShortcut + '. To hide or show the panel, click <strong>Hide</strong> / <strong>Show</strong> or press ' + hideShortcut + '.'
     }
   ];
   // First-run disclosure (R21 §4.3): two disclosures — cost and data path —
@@ -2737,7 +2810,7 @@
     for (const el of document.querySelectorAll('#ob-publik-pricing')) el.addEventListener('click', () => cue.publikOpen(publikState.links.pricingPage));
     const btns = $('#ob-buttons'); btns.innerHTML = '';
     const noButtons = typeof step.hideButtons === 'function' && step.hideButtons();
-    (noButtons ? [] : step.buttons || []).forEach((b) => { const el = document.createElement('button'); el.textContent = b.label; if (b.primary) el.classList.add('ob-cta'); if (b.link) el.classList.add('ob-link'); el.addEventListener('click', b.action); btns.appendChild(el); });
+    (noButtons ? [] : val(step.buttons || [])).forEach((b) => { const el = document.createElement('button'); el.textContent = b.label; if (b.primary) el.classList.add('ob-cta'); if (b.link) el.classList.add('ob-link'); el.addEventListener('click', b.action); btns.appendChild(el); });
     // The publik card has its own two buttons and no Next/Skip: leaving it any
     // other way would spend the starter without the card being acknowledged.
     $('#onboard').classList.toggle('card', !!step.publikCard);
@@ -2864,8 +2937,10 @@
     // Windows 11 too), so the step asks only for the microphone.
     if (isWindows) {
       const ob = OB_STEPS.find((st) => st.permissions);
-      ob.buttons = ob.buttons.filter((b) => !b.label.toLowerCase().includes('screen'));
-      ob.body = 'cue needs microphone permission to hear you. Click the button below to open Windows microphone settings and allow cue.<br><br><strong>Screen capture works automatically on Windows</strong> — no additional permission needed.<ul><li><strong>Microphone</strong> — to hear you</li><li><strong>Screen</strong> — works automatically</li></ul><span class="ob-fine">You can also do this later in Windows Settings.</span>';
+      const micButtons = [...ob.buttons.filter((b) => !b.label.toLowerCase().includes('screen')), screenOnlyButton];
+      ob.buttons = () => (screenMode ? [] : micButtons);
+      ob.title = () => (screenMode ? 'Nothing to allow' : 'Allow cue to see & hear');
+      ob.body = () => (screenMode ? 'Screen capture works automatically on Windows, and screen mode does not use the microphone.' : 'cue needs microphone permission to hear you. Click the button below to open Windows microphone settings and allow cue.<br><br><strong>Screen capture works automatically on Windows</strong> — no additional permission needed.<ul><li><strong>Microphone</strong> — to hear you</li><li><strong>Screen</strong> — works automatically</li></ul><span class="ob-fine">You can also do this later in Windows Settings.</span>');
     }
     // Linux has no permission switches for the microphone or the screen, and the macOS step had dead buttons
     // there (blind test r2 #13): no permission step on Linux.
@@ -2879,16 +2954,13 @@
     if (!settings.feedbackStepSeen) OB_STEPS.push(feedbackStep());
 
     smartBtn.classList.toggle('on', !!settings.smart);
+    applyMode(settings.panelMode);
     // Nothing can answer yet → the "Sign in with publik" prompt instead of the
     // example conversation.
     if (!renderSetupCta()) showExample();
     syncPlaceholder();
     updateSendButtonState(); // Initialize send button state
 
-    // Fix placeholder shortcut hint to match platform
-    if (ctrlKeys) {
-      placeholder.innerHTML = 'Ask about your screen or conversation, or <span class="keycap">Ctrl</span><span class="keycap">⇧</span><span class="keycap">⏎</span> for Smart assist';
-    }
 
     applyOpacity(settings.opacity, false);
 

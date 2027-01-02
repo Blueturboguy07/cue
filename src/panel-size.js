@@ -3,6 +3,7 @@
 //
 // Two sizes: the WISH is what the person dragged ({ w, h }, null = the normal size: 624 px wide, as high as the
 // answer needs). It is saved and never changed by a small screen. The FIT is the wish on the screen of now.
+// Meeting and screen mode each have a normal size and a saved size of their own.
 // The numbers below match styles.css.
 const SIDE_W = 300;     // the click-through strip on each side of the main column (--side-w)
 const COLUMN_PAD = 38;  // from the panel to the edge of the main column
@@ -12,6 +13,8 @@ const BELOW = 52;       // the short notice under the panel
 const EDGE = 8;         // the panel stays this far from the edge of the screen
 
 const NORMAL_W = 624;
+const SCREEN_NORMAL_W = 440; // screen mode: only the question box and the answer
+const MODES = ['meeting', 'screen'];
 const MIN_W = 360;
 const MIN_H = 360;
 
@@ -20,15 +23,24 @@ const EDGES = ['w', 'e', 's', 'sw', 'se'];
 const clamp = (v, lo, hi) => Math.min(Math.max(v, lo), Math.max(lo, hi)); // lo wins when there is no room
 const saved = (v, min) => (Number.isFinite(v) ? Math.max(min, Math.round(v)) : null);
 
-/** The wish in a settings file. Anything that is not a number is the normal size. */
-function readWish(settings) {
-  return { w: saved(settings.panelW, MIN_W), h: saved(settings.panelH, MIN_H) };
+const SAVED_AS = { meeting: ['panelW', 'panelH'], screen: ['screenPanelW', 'screenPanelH'] };
+
+/** The mode's wish in a settings file. Anything that is not a number is the normal size. */
+function readWish(settings, mode = 'meeting') {
+  const [w, h] = SAVED_AS[mode];
+  return { w: saved(settings[w], MIN_W), h: saved(settings[h], MIN_H) };
+}
+
+/** The wish as the settings of its mode. */
+function wishSettings(wish, mode = 'meeting') {
+  const [w, h] = SAVED_AS[mode];
+  return { [w]: wish.w, [h]: wish.h };
 }
 
 /** The wish on a screen with this work area. h stays null while the panel is as high as its answer. */
-function fit(wish, area) {
+function fit(wish, area, mode = 'meeting') {
   return {
-    w: clamp(wish.w === null ? NORMAL_W : wish.w, MIN_W, area.width - 2 * EDGE),
+    w: clamp(wish.w === null ? (mode === 'screen' ? SCREEN_NORMAL_W : NORMAL_W) : wish.w, MIN_W, area.width - 2 * EDGE),
     h: wish.h === null ? null : clamp(wish.h, MIN_H, area.height - PANEL_TOP - EDGE),
   };
 }
@@ -92,4 +104,4 @@ function resize(edge, from, dx, dy, area) {
 /** Names one screen at one resolution and scale, so that a saved place is used as it is only there. */
 const screenKey = ({ bounds: b }) => [b.x, b.y, b.width, b.height].join(',');
 
-module.exports = { SIDE_W, COLUMN_PAD, PANEL_TOP, EDGE, NORMAL_W, MIN_W, MIN_H, EDGES, readWish, fit, windowBounds, panelRect, place, resize, screenKey };
+module.exports = { SIDE_W, COLUMN_PAD, PANEL_TOP, EDGE, NORMAL_W, SCREEN_NORMAL_W, MODES, MIN_W, MIN_H, EDGES, readWish, wishSettings, fit, windowBounds, panelRect, place, resize, screenKey };

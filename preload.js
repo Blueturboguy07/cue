@@ -34,6 +34,7 @@ contextBridge.exposeInMainWorld('cue', {
   panelResizeStart: (edge, height) => ipcRenderer.send('panel:resize-start', edge, height),
   panelResizeEnd: () => ipcRenderer.send('panel:resize-end'),
   panelNormalSize: () => ipcRenderer.send('panel:size-normal'),
+  panelModeSet: (mode) => ipcRenderer.invoke('mode:set', mode),
   clearTranscript: () => ipcRenderer.invoke('transcript:clear'),
   slidesList: () => ipcRenderer.invoke('slides:list'),
   slidesState: () => ipcRenderer.invoke('slides:state'),

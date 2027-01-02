@@ -28,6 +28,7 @@ cue floats a small glass panel on top of everything. It takes **three separate i
 | **Recap** | button | the whole conversation |
 | **Ask anything** | type + `↵` | your screen + conversation |
 | **Solve a coding problem** | `⌘` `H` (macOS) or `Ctrl` `H` (Windows) | your screen only |
+| **Hint**, **Why not the others**, **Similar question** | buttons in [screen mode](#meeting-mode-and-screen-mode) | your screen only |
 | **Smart** toggle | pill in the box | switches to a smarter (slower) model |
 
 It's a copilot for **live meetings** ("what do I say to that?") and **coding problems** (screenshot → full solution), and it's designed to be **invisible in screen shares** so it stays your private assistant.
@@ -40,7 +41,7 @@ It's a copilot for **live meetings** ("what do I say to that?") and **coding pro
 | Your mic (the **You** channel) | ✅ | ✅ |
 | Meeting audio (the **Them** channel) | ✅ macOS 14.4+ | ✅ |
 | Hidden from screen shares | ⚠️ best-effort, weaker on macOS 15.4+ | ✅ `WDA_EXCLUDEFROMCAPTURE` |
-| Permissions to grant | Microphone **and** Screen Recording | Microphone only |
+| Permissions to grant | Microphone **and** Screen Recording (screen mode: Screen Recording only) | Microphone only (screen mode: none) |
 
 > [!NOTE]
 > **Meeting audio needs macOS 14.4+.** Capturing the *other* person — what powers **What should I say?** and **Recap** — uses system-audio loopback. On Windows that works out of the box. On macOS it relies on ScreenCaptureKit, which cue enables through Chromium's `MacLoopbackAudioForScreenShare` and `MacSckSystemAudioLoopbackOverride` switches; on older macOS the *Them* channel stays silent while your screen and the **You** channel keep working.
@@ -209,6 +210,16 @@ cue is hidden from most screen-share tools automatically — **Google Meet, Micr
 - **Type a question** in the box and press `↵` to ask about your screen or conversation.
 - **Smart** — flip it on for a smarter, more thorough model; off for fast and cheap.
 - **Hide** collapses the panel to just the top bar. Drag cue around by the **top pill**. Drag an edge or a lower corner of the panel to change its size; cue remembers it, and a double click on the edge gives the normal size back. Quit with `⌘` `⇧` `X` on macOS or `Ctrl` `Shift` `X` on Windows.
+
+### Meeting mode and screen mode
+
+**Meeting** and **Screen** at the top of the panel (also in Settings → Appearance) change what cue shows. cue remembers the last one, and a size for each.
+
+- **Meeting** is cue as described above.
+- **Screen** is for practice tests, studying and other work with no meeting. The panel is smaller and holds only the question box and the answer. cue does not listen: no microphone, no meeting audio, and no request for the microphone permission. A running session ends only after you say so.
+  - Press `↵` in the empty box for the answer to what is on your screen. The answer comes first, the steps below it.
+  - **Hint** beside the box gives a hint first, not the answer.
+  - Under an answer, **Hint**, **Why not the others** and **Similar question** ask about the same screenshot. Each press is one normal question; nothing is asked without a press.
 
 The panel is see-through and click-through — the empty space around it never blocks the app behind it.
 

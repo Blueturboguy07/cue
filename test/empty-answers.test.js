@@ -124,7 +124,7 @@ test('reasoning-only chunks count as activity, so the 25 s watchdog does not cal
 });
 
 test('main.js: the answer watchdog is re-armed by thinking chunks too', () => {
-  const run = mainSrc.slice(mainSrc.indexOf('async function runFeature(mode, userText) {'));
+  const run = mainSrc.slice(mainSrc.indexOf('async function runFeature(mode, userText, { followUp = false } = {}) {'));
   assert.match(run, /onActivity: noteActivity,/);
   assert.match(run, /const noteActivity = \(kind\) => \{\s*if \(streamSettled\) return;\s*rearm\(\);/);
 });

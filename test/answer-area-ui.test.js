@@ -153,7 +153,7 @@ function boot() {
     document: { createElement: dom.createElement, getElementById: () => null },
     cue: { on: (ch, fn) => { handlers[ch] = fn; } },
     requestAnimationFrame: (fn) => { frames.push(fn); return frames.length; },
-    setBusy: () => {}, onAnswerActivity: () => {}, showStatus: () => {}, showPublikCard: () => {}, clearExample: () => {},
+    setBusy: () => {}, onAnswerActivity: () => {}, showStatus: () => {}, showPublikCard: () => {}, clearExample: () => {}, removeFollowUps: () => {}, screenMode: false,
     publikActionButton: () => null,
     Date
   });

@@ -118,6 +118,7 @@ function startAppLink(deps) {
     inputSchema: { type: 'object', properties: { active: { type: 'boolean' } }, required: ['active'] },
     handler: (args, { caller }) => {
       const active = !!args.active;
+      if (active && deps.screenMode && deps.screenMode()) return { capturing: false }; // screen mode never listens
       deps.setCapturing(active);
       link.record({
         level: 'info',

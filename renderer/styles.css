@@ -1021,6 +1021,7 @@ html.own-height #input { max-height: clamp(44px, calc(var(--panel-h) - 290px), 1
 .example-label { font-size: 11px; letter-spacing: .04em; text-transform: uppercase; color: var(--tx-mut); margin: 0 0 6px; }
 
 /* Markdown heading lines and the Copy button under an answer (blind test r2 #37, r2b #25). */
+.ai-text .md-step { margin: 4px 0; padding-left: 1.15em; text-indent: -1.15em; }
 .ai-text .md-h { font-weight: 700; margin: 10px 0 4px; }
 .ai-copy { display: inline-block; align-self: flex-start; width: auto; margin: 4px 0 0; padding: 2px 10px; font-size: 11.5px; border-radius: 999px;
   border: 1px solid rgba(255,255,255,0.18); background: rgba(255,255,255,0.06); color: var(--tx-2); cursor: pointer; }
@@ -1037,6 +1038,24 @@ html.own-height #panel-main > #cue-status { flex-shrink: 1; min-height: 52px; ov
   border-radius: var(--r-keycap); background: rgba(24,24,27,0.96); border: 1px solid var(--bd-strong); color: #fff;
   font: 12px/1.35 var(--font); white-space: pre-line; box-shadow: 0 4px 14px rgba(0,0,0,0.35); }
 #cue-tip[hidden] { display: none; }
+
+/* ============================ Meeting or screen mode ============================ */
+/* The switch stands in the row of the transcription label, so it takes no room from the answer. */
+#mode-switch { position: absolute; top: 5px; right: 14px; z-index: 4; display: flex; padding: 1px; border-radius: var(--r-pill);
+  border: 1px solid rgba(255,255,255,0.12); background: var(--fill-1); }
+#mode-switch button { border: none; background: transparent; color: rgba(255,255,255,0.55); cursor: pointer; padding: 3px 9px;
+  border-radius: var(--r-pill); font: 500 11px/14px var(--font); transition: background 140ms ease, color 140ms ease; }
+#mode-switch button:hover { color: #fff; }
+#mode-switch button.on { background: rgba(255,255,255,0.13); color: var(--tx-1); }
+/* Screen mode: only the question box and the answer. */
+html.screen-mode :is(#stop-btn, #stop-btn + .tb-divider, #stt-status, #live-dot, #action-row, #history-btn, #transcript-sidebar, .interim-transcript, #mic-perm-banner) { display: none; }
+html:not(.screen-mode) #hint-btn { display: none; }
+html.screen-mode .ai-text { margin-top: 4px; }
+html.screen-mode .ai-text > :first-child { margin-top: 0; }
+html.screen-mode #composer { margin-bottom: 4px; } /* no "Ready to answer" line below it */
+/* Under the newest answer in screen mode: Copy and the three questions about the same picture. */
+.ai-next { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
+.ai-next .ai-copy { margin: 0; }
 
 /* ============================ A small panel ============================ */
 /* The window is 676 px wider than the panel, so these steps are: a panel under 600, under 480 and under 430 px. */

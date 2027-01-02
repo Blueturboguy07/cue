@@ -102,7 +102,8 @@
       transition: all 140ms ease;
     }
     .perm-open-btn:hover { background: rgba(60,131,245,0.24); }
-    .perm-open-btn.hidden { display: none; }
+    .perm-open-btn.hidden, .perm-row.hidden { display: none; }
+    #mode-btn { display: block; margin: 8px auto 0; padding: 4px 10px; font-size: 12px; text-decoration: underline; text-underline-offset: 2px; }
 
     /* Note */
     .perm-note {
@@ -190,7 +191,7 @@
       <div class="no-drag" id="perm-bug"></div>
       <div class="perm-icon">🔐</div>
       <div class="perm-title">cue needs your permission</div>
-      <div class="perm-desc">
+      <div class="perm-desc" id="perm-desc">
         Grant <strong>Microphone</strong> and <strong>Screen Recording</strong> access so cue can hear your meetings and see your screen.
       </div>
 
@@ -220,6 +221,9 @@
         <strong>Tip:</strong> After toggling a permission in System Settings, click <strong>Check Again</strong> below.
         If Screen Recording was just enabled, you may need to restart cue for it to take effect.
       </div>
+
+      <!-- Report faf240dd: who uses cue only for the screen needs no microphone. -->
+      <button class="perm-ghost no-drag" id="mode-btn"></button>
 
       <div class="perm-actions no-drag">
         <button class="perm-ghost" id="quit-btn">Quit</button>
@@ -253,18 +257,25 @@
       const restartBtn = document.getElementById('restart-btn');
       const note = document.getElementById('perm-note');
       const quitBtn = document.getElementById('quit-btn');
+      const modeBtn = document.getElementById('mode-btn');
+      const desc = document.getElementById('perm-desc');
+      const descMeeting = desc.innerHTML;
+      let screenOnly = false; // screen mode: no microphone
       const tip = note.innerHTML;
       let triedScreen = false; // macOS: the person opened Settings here, or came back from the box of macOS and checked again
       let onlyRestart = false; // macOS: the switch is on and the microphone too, so only the restart is left
 
       function updateUI(status) {
-        const micOk = status.mic === 'granted';
+        screenOnly = status.screenOnly === true;
+        const micOk = screenOnly || status.mic === 'granted';
+        desc.innerHTML = screenOnly ? 'Grant <strong>Screen Recording</strong> access so cue can see your screen.' : descMeeting;
+        modeBtn.textContent = screenOnly ? 'I also use cue in meetings' : 'I only use cue for my screen, not in meetings';
         const needsRestart = status.restart === true;
         onlyRestart = needsRestart && micOk;
         const screenOk = status.screen === 'granted' || needsRestart;
 
         // Mic
-        rowMic.className = 'perm-row no-drag ' + (micOk ? 'granted' : 'denied');
+        rowMic.className = 'perm-row no-drag ' + (screenOnly ? 'hidden' : micOk ? 'granted' : 'denied');
         statusMic.textContent = micOk ? 'Granted' : (status.mic === 'not-determined' ? 'Not yet requested' : 'Not granted — open Settings to allow');
         statusMic.className = 'perm-status ' + (micOk ? 'ok' : 'bad');
         badgeMic.textContent = micOk ? '✓' : '✗';
@@ -329,6 +340,11 @@
       checkBtn.addEventListener('click', () => {
         triedScreen = cue.platform === 'darwin';
         return checkPermissions();
+      });
+
+      modeBtn.addEventListener('click', async () => {
+        await cue.panelModeSet(screenOnly ? 'meeting' : 'screen');
+        await checkPermissions();
       });
 
       // Continue — close permission window and launch the real app

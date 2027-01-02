@@ -11,7 +11,7 @@ const { parseDocumentFile } = require('./src/resume');
 const { createLLM, normalizeProviderName, plainGoogleRefusal } = require('./src/llm');
 const { giveUpTimer } = require('./src/give-up');
 const { checkOwnKey } = require('./src/own-key-check');
-const { MODES } = require('./src/prompts');
+const { MODES, SCREEN_MODES } = require('./src/prompts');
 const { rms16 } = require('./src/wav');
 const { createStreamingSTT } = require('./src/stt-streaming');
 const { AdaptiveVAD, AudioRingBuffer } = require('./src/vad');
@@ -324,6 +324,9 @@ let panelWish = { w: null, h: null }; // what the person dragged; null = the nor
 let panelNow = { w: panelSize.NORMAL_W, h: null }; // the wish on the screen of now
 let panelScreen = ''; // the screen that the panel is on (panelSize.screenKey)
 
+// 'meeting' (cue as it always was) or 'screen': only the question box and the answer, and cue does not listen.
+function panelMode() { return store.getSettings().panelMode === 'screen' ? 'screen' : 'meeting'; }
+
 function columnPlace() {
   const [x, y] = win.getPosition();
   return { x: x + panelSize.SIDE_W, y };
@@ -337,7 +340,7 @@ function saveWindowPosition() {
 
 // The height goes to the page as a number (null = as high as the answer); the width is the window's.
 function sendPanelSize() {
-  send('panel:size', { h: panelNow.h, normal: panelWish.w === null && panelWish.h === null });
+  send('panel:size', { h: panelNow.h, normal: panelWish.w === null && panelWish.h === null, mode: panelMode() });
 }
 
 // The wish again on the screen where the panel is now: after a drag to another screen, and when a screen goes
@@ -346,7 +349,7 @@ function refitPanel({ screenChanged = false } = {}) {
   if (!win || win.isDestroyed()) return;
   const at = columnPlace();
   const display = screen.getDisplayMatching(panelSize.panelRect(at, panelNow));
-  const size = panelSize.fit(panelWish, display.workArea);
+  const size = panelSize.fit(panelWish, display.workArea, panelMode());
   const same = size.w === panelNow.w && size.h === panelNow.h;
   panelScreen = panelSize.screenKey(display);
   panelNow = size;
@@ -373,13 +376,13 @@ function watchScreens() {
 
 function createWindow() {
   const savedSettings = store.getSettings();
-  panelWish = panelSize.readWish(savedSettings);
+  panelWish = panelSize.readWish(savedSettings, panelMode());
   const hasPlace = savedSettings.windowX !== null && savedSettings.windowY !== null;
   const savedPlace = hasPlace ? { x: savedSettings.windowX, y: savedSettings.windowY } : null;
-  const wanted = panelSize.fit(panelWish, { width: Infinity, height: Infinity });
+  const wanted = panelSize.fit(panelWish, { width: Infinity, height: Infinity }, panelMode());
   const display = savedPlace ? screen.getDisplayMatching(panelSize.panelRect(savedPlace, wanted)) : screen.getPrimaryDisplay();
   const { workArea } = display;
-  panelNow = panelSize.fit(panelWish, workArea);
+  panelNow = panelSize.fit(panelWish, workArea, panelMode());
   panelScreen = panelSize.screenKey(display);
   // A settings file from before 0.2.38 does not name the screen: its place counts when the panel is still on one.
   const parked = savedSettings.windowScreen
@@ -1060,6 +1063,7 @@ function routeAudio(channel, pcmBuffer) {
 // and use cue's own Screen-Recording grant — no separate helper binary to authorize.
 async function setCapturing(active) {
   if (active === state.capturing) return state.capturing;
+  if (active && panelMode() === 'screen') { desiredCaptureState = false; return false; } // screen mode never listens
 
   if (active) {
     sttDisabled = false; // reset on re-enable
@@ -1199,10 +1203,16 @@ function resumedMessage(ageMin, turnCount, answerCount) {
 }
 
 // -------- feature runner --------
-async function runFeature(mode, userText) {
+// Screen mode: the question that "Hint", "Why not the others" and "Similar question" under its answer are about:
+// { picture, question, answer, last: { mode, text } }. In memory only, and only the newest one.
+let screenTurn = null;
+// followUp: one of the three buttons under an answer. It asks about the same picture, no new one.
+async function runFeature(mode, userText, { followUp = false } = {}) {
   if (state.busy) return;
-  const def = MODES[mode];
+  const screenMode = store.getSettings().panelMode === 'screen';
+  const def = screenMode ? SCREEN_MODES[mode] : MODES[mode];
   if (!def) return;
+  const turn = screenMode && followUp ? screenTurn : null;
   state.busy = true;
   let streamSettled = false; // drop stray tokens from a stream we've already abandoned
   try {
@@ -1211,7 +1221,7 @@ async function runFeature(mode, userText) {
     const userBubble = def.userBubble !== null
       ? def.userBubble
       : (mode === 'ask' ? userText : mode === 'answerThis' ? `"${(userText || '').slice(0, 60)}${userText && userText.length > 60 ? '…' : ''}"` : null);
-    const category = mode !== 'leetcode' ? detectCategory(transcript) : null;
+    const category = mode !== 'leetcode' && !screenMode ? detectCategory(transcript) : null;
     send('llm:start', { userBubble, small: !!def.small, category });
 
     if (!llm.ready) {
@@ -1242,8 +1252,10 @@ async function runFeature(mode, userText) {
       return;
     }
 
-    let imageDataUrl = null;
-    if (def.needsScreen) {
+    let imageDataUrl = turn ? turn.picture : null;
+    // Screen mode with no typed question: the question is in the picture, so there is no answer without it.
+    const onlyPicture = screenMode && !(turn ? turn.question : userText);
+    if (def.needsScreen && !turn) {
       try {
         imageDataUrl = await captureScreenshot();
         if (!imageDataUrl) throw new Error('No screen source was available.');
@@ -1255,6 +1267,7 @@ async function runFeature(mode, userText) {
           : process.platform === 'win32'
             ? 'Screen capture failed. Make sure cue is not blocked by Windows privacy or security software, then try again.'
             : 'Screen capture failed. Check your desktop capture permissions, then try again.';
+        if (onlyPicture) { send('llm:error', { message }); return; }
         send('status', { message });
       }
     }
@@ -1276,13 +1289,13 @@ async function runFeature(mode, userText) {
     }
 
     const settingsForPrompt = store.getSettings();
-    let contextBlock = buildInterviewContext(settingsForPrompt, mode, transcript);
+    let contextBlock = buildInterviewContext(settingsForPrompt, mode, screenMode ? [] : transcript);
     // Summaries of the last few meetings, so "what did we agree last time?"
     // has something to draw on. Never the current meeting, never leetcode.
-    const memoryBlock = mode !== 'leetcode' && meetingMemory ? meetingMemory.memoryBlock() : null;
+    const memoryBlock = mode !== 'leetcode' && !screenMode && meetingMemory ? meetingMemory.memoryBlock() : null;
     if (memoryBlock) contextBlock = contextBlock ? contextBlock + '\n\n' + memoryBlock : memoryBlock;
     const system = def.buildSystem ? def.buildSystem(contextBlock, settingsForPrompt.aiRules || '') : (def.system || '');
-    const built = def.build({ transcript, userText: userText || '' });
+    const built = def.build({ transcript, userText: userText || '', turn, last: screenMode && screenTurn ? screenTurn.last : null });
 
     // Watchdog: a provider that stalls mid-stream would otherwise hang the await forever,
     // leaving state.busy = true and wedging every later question until an app restart.
@@ -1319,7 +1332,7 @@ async function runFeature(mode, userText) {
           onRestart: () => { if (streamSettled) return; answerText = ''; send('llm:restart', {}); },
           // "Solve what's on screen" is nothing without the picture, and so is
           // Assist before anything was heard: an answer would be invented.
-          needsPicture: mode === 'leetcode' || (mode === 'assist' && transcript.length === 0),
+          needsPicture: onlyPicture || mode === 'leetcode' || (mode === 'assist' && transcript.length === 0),
           onPictureDropped: ({ message }) => send('status', { message }),
           signal: guard.signal,
           onResponse: settings.provider === publik.PUBLIK_PROVIDER ? (res) => publikNoteHeaders(res && res.headers) : undefined,
@@ -1333,9 +1346,14 @@ async function runFeature(mode, userText) {
       streamSettled = true;
       guard.clear();
     }
-    send('llm:done', {});
+    const followUps = screenMode && panelMode() === 'screen';
+    if (followUps) {
+      const asked = turn || { picture: imageDataUrl, question: userText || '', answer: '' };
+      screenTurn = def.followUp ? { ...asked, last: { mode, text: answerText } } : { ...asked, answer: answerText, last: null };
+    }
+    send('llm:done', { followUps });
     // Kept with the open meeting, so a reopen shows it again (blind test r2 #10).
-    if (meetingMemory) meetingMemory.onAnswer({ ts: Date.now(), mode, userBubble, category, small: !!def.small, text: answerText });
+    if (meetingMemory && !screenMode) meetingMemory.onAnswer({ ts: Date.now(), mode, userBubble, category, small: !!def.small, text: answerText });
     // The own key answered: it is not bad (any more).
     clearOwnKeyFailed(settings.provider);
     // Streams settle after their headers, so the charge is reconciled from
@@ -1782,8 +1800,10 @@ async function offerPlanNow({ restoreStatus = null } = {}) {
     planOfferOpen = false;
   }
 }
-ipcMain.handle('capture:toggle', () => {
-  const targetState = !desiredCaptureState;
+// A session that runs, or that starts now.
+function isListening() { return state.capturing || desiredCaptureState; }
+ipcMain.handle('capture:toggle', () => switchCapturing(!desiredCaptureState));
+function switchCapturing(targetState) {
   desiredCaptureState = targetState;
   if (!targetState && !state.capturing && localWhisperTranscriber) {
     localWhisperTranscriber.forceStop().catch(() => {});
@@ -1792,7 +1812,7 @@ ipcMain.handle('capture:toggle', () => {
     .catch(() => state.capturing)
     .then(() => setCapturing(targetState));
   return captureTransition;
-});
+}
 ipcMain.handle('capture:state', () => ({ active: state.capturing }));
 ipcMain.handle('whisper:models', () => getWhisperOverview());
 ipcMain.handle('whisper:model-download', async (_event, modelId) => {
@@ -1854,7 +1874,7 @@ ipcMain.handle('slides:clear', () => {
   send('slides:update', { count: 0, last: null });
   return { ok: true };
 });
-ipcMain.on('ask', (_e, payload) => runFeature(payload.mode, payload.text));
+ipcMain.on('ask', (_e, payload) => runFeature(payload.mode, payload.text, { followUp: payload.followUp === true }));
 ipcMain.on('mic:pcm', (_e, arrayBuffer) => { if (state.capturing) routeAudio('you', arrayBuffer); });
 ipcMain.on('system:pcm', (_e, arrayBuffer) => { if (state.capturing) routeAudio('them', arrayBuffer); });
 // Click-through. The renderer says when the pointer is over a gap (ignore) or over cue's own UI (take clicks).
@@ -1980,7 +2000,7 @@ function stopPanelDrag() {
   panelDrag = null;
 }
 function savePanelSize() {
-  store.setSettings({ panelW: panelWish.w, panelH: panelWish.h });
+  store.setSettings(panelSize.wishSettings(panelWish, panelMode()));
   saveWindowPosition();
 }
 // Back to the normal size: a double press on an edge, or the button in Settings. The middle stays where it is.
@@ -1991,11 +2011,42 @@ ipcMain.on('panel:size-normal', () => {
   const { workArea } = screen.getDisplayMatching(panelSize.panelRect(at, panelNow));
   const before = panelNow.w;
   panelWish = { w: null, h: null };
-  panelNow = panelSize.fit(panelWish, workArea);
+  panelNow = panelSize.fit(panelWish, workArea, panelMode());
   const to = panelSize.place({ x: at.x + (before - panelNow.w) / 2, y: at.y }, panelNow, workArea);
   win.setBounds(panelSize.windowBounds(to, panelNow, workArea));
   sendPanelSize();
   savePanelSize();
+});
+// Meeting or screen mode (report faf240dd): from the switch in the panel, Settings, the first steps or the
+// permission window. Screen mode never listens, so a running session ends first, and only when the person says so.
+let askingMode = false;
+ipcMain.handle('mode:set', async (_e, mode) => {
+  if (!panelSize.MODES.includes(mode) || mode === panelMode() || askingMode) return panelMode();
+  if (mode === 'screen' && isListening()) {
+    askingMode = true;
+    const answer = await showUpdateMessage({
+      message: 'End the session first?',
+      detail: 'Screen mode does not listen. What cue heard stays in the transcription history of meeting mode.',
+      buttons: ['End session', 'Keep the session'], defaultId: 0, cancelId: 1,
+    });
+    askingMode = false;
+    if (answer.response !== 0) return panelMode();
+    if (isListening()) switchCapturing(false).catch(() => {});
+  }
+  store.setSettings({ panelMode: mode });
+  screenTurn = null; // its picture goes too
+  panelWish = panelSize.readWish(store.getSettings(), mode);
+  if (!win || win.isDestroyed()) return mode; // the permission window comes before the panel
+  stopPanelDrag();
+  const at = columnPlace();
+  const { workArea } = screen.getDisplayMatching(panelSize.panelRect(at, panelNow));
+  const before = panelNow.w;
+  panelNow = panelSize.fit(panelWish, workArea, mode);
+  // The right edge stays where it is, so the switch stays under the pointer.
+  win.setBounds(panelSize.windowBounds(panelSize.place({ x: at.x + before - panelNow.w, y: at.y }, panelNow, workArea), panelNow, workArea));
+  sendPanelSize();
+  saveWindowPosition();
+  return mode;
 });
 // Only the system settings panes. Windows: Settings opened behind the always-on-top overlay, so cue's guide
 // covered the switch it asked for (blind test r2 #19). cue steps back (not on top) until the person clicks it.
@@ -2064,11 +2115,13 @@ ipcMain.handle('screen:check', async () => {
 });
 
 // -------- permissions IPC --------
-ipcMain.handle('permissions:check', (_event, quiet) => getPermissionStatus(quiet === true));
+// Screen mode does not use the microphone, so only the screen counts there.
+function permissionsDone(status) { return status.screen === 'granted' && (status.mic === 'granted' || panelMode() === 'screen'); }
+ipcMain.handle('permissions:check', async (_event, quiet) => ({ ...(await getPermissionStatus(quiet === true)), screenOnly: panelMode() === 'screen' }));
 ipcMain.handle('permissions:request', () => requestPermissions());
 ipcMain.on('permissions:continue', async () => {
   const status = await getPermissionStatus();
-  if (status.mic === 'granted' && status.screen === 'granted') {
+  if (permissionsDone(status)) {
     if (permWin) { permWin.close(); permWin = null; }
     launchApp();
   }
@@ -2159,7 +2212,7 @@ async function requestPermissions() {
   if (process.platform === 'darwin') {
     // Trigger the macOS microphone permission dialog (first-use only)
     const micStatus = systemPreferences.getMediaAccessStatus('microphone');
-    if (micStatus !== 'granted') {
+    if (micStatus !== 'granted' && panelMode() !== 'screen') {
       await systemPreferences.askForMediaAccess('microphone');
     }
 
@@ -2175,8 +2228,7 @@ async function requestPermissions() {
   // macOS-only) — mic access is governed entirely by the Settings toggle the user
   // flips themselves, which getPermissionStatus() below reads directly.
 
-  const status = await getPermissionStatus();
-  return status.mic === 'granted' && status.screen === 'granted';
+  return permissionsDone(await getPermissionStatus());
 }
 
 function createPermissionsWindow() {
@@ -2290,6 +2342,7 @@ function launchApp() {
       slides: slideStore.list(),
     }),
     setCapturing,
+    screenMode: () => panelMode() === 'screen',
     getSlides: () => slideStore.list(),
     getSlidesConsent: (callerId) => store.getSlidesConsent(callerId),
     setSlidesConsent: (callerId, decision) => store.setSlidesConsent(callerId, decision),

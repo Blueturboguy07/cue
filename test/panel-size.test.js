@@ -21,7 +21,7 @@ function start({ displays = [LAPTOP], settings = {}, drawn = 480, newMax = Infin
   const drags = main.slice(main.indexOf('let windowDrag = null;'), main.indexOf('// Only the system settings panes.'));
   const saved = { ...DEFAULTS, ...settings };
   const on = {}; const screenOn = {}; const sent = [];
-  const h = { displays, saved, sent, pointer: { x: 0, y: 0 }, ticks: new Map(), win: null, drawn, newMax };
+  const h = { displays, saved, sent, pointer: { x: 0, y: 0 }, ticks: new Map(), win: null, drawn, newMax, listening: false, stops: 0, asked: [], answer: 0 };
   const overlap = (a, b) => Math.max(0, Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x)) * Math.max(0, Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y));
   class BrowserWindow {
     constructor(o) {
@@ -43,7 +43,9 @@ function start({ displays = [LAPTOP], settings = {}, drawn = 480, newMax = Infin
       getDisplayMatching: (r) => h.displays.reduce((best, d) => (overlap(r, d.bounds) > overlap(r, best.bounds) ? d : best)),
       getCursorScreenPoint: () => ({ ...h.pointer }), on: (n, f) => { screenOn[n] = f; },
     },
-    ipcMain: { on: (n, f) => { on[n] = f; } }, send: (c, d) => sent.push([c, d]),
+    ipcMain: { on: (n, f) => { on[n] = f; }, handle: (n, f) => { on[n] = f; } },
+    isListening: () => h.listening, switchCapturing: async (to) => { h.listening = to; h.stops++; }, screenTurn: null,
+    showUpdateMessage: async (m) => { h.asked.push(m); return { response: h.answer }; }, send: (c, d) => sent.push([c, d]),
     panelWindowOptions, panelKeyboard: { take() {}, changed() {}, handBack() {} },
     isMac: true, isWindows: false, isLinux: false, WIN_IS_LOCAL_CONSOLE_SESSION: true, WIN_SUPPORTS_CONTENT_PROTECTION: true, WIN_BUILD: 0,
     CAPTURE_PROTECTED_ARG: 'x', captureProtectionOn: () => true, contextMenuFor: () => [], Menu: {}, resendUpdateMessages: () => {}, recordEvent: () => {}, restoredTurns: [], meetingMemory: null,
@@ -56,7 +58,7 @@ function start({ displays = [LAPTOP], settings = {}, drawn = 480, newMax = Infin
   ctx.panelSize = panelSize;
   vm.runInContext(`${main.slice(from, main.indexOf(create))}\n${create}\n${drags}\ncreateWindow(); if (typeof watchScreens === 'function') watchScreens();`, ctx);
   h.win.loaded();
-  h.emit = (name, ...a) => { assert.ok(on[name], `main.js does not answer ${name}`); on[name]({}, ...a); };
+  h.emit = (name, ...a) => { assert.ok(on[name], `main.js does not answer ${name}`); return on[name]({}, ...a); };
   h.tick = () => [...h.ticks.values()].forEach((f) => f());
   h.screens = (list) => { h.displays = list; screenOn['display-metrics-changed'](); const f = h.later; h.later = null; if (f) f(); };
   // The panel on the screen, as styles.css draws it in this window.
@@ -167,8 +169,57 @@ test('a double press gives the normal size back, with no size in between', () =>
   assert.deepEqual([h.saved.panelW, h.saved.panelH], [before.panelW, before.panelH]);
   h.emit('panel:size-normal');
   assert.deepEqual([h.saved.panelW, h.saved.panelH, h.panel().width], [null, null, 624]);
-  assert.deepEqual({ ...h.sent.pop()[1] }, { h: null, normal: true });
+  assert.deepEqual({ ...h.sent.pop()[1] }, { h: null, normal: true, mode: 'meeting' });
   assert.ok(inView(h.panel(), LAPTOP, 526));
+});
+
+// Report faf240dd: a mode for the screen only, in a smaller panel with a size of its own.
+test('screen mode: a smaller panel under the same switch, and each mode keeps its own size', async () => {
+  const h = start();
+  const before = h.panel();
+  assert.equal(await h.emit('mode:set', 'screen'), 'screen');
+  assert.equal(h.panel().width, 440);
+  assert.equal(h.panel().right, before.right, 'the switch stands at the right edge and stays under the pointer');
+  assert.equal(h.sent.filter(([c]) => c === 'panel:size').pop()[1].mode, 'screen');
+  h.drag('se', -40, 60);
+  const small = h.panel();
+  assert.deepEqual([h.saved.screenPanelW, h.saved.screenPanelH, h.saved.panelW, h.saved.panelH], [400, 540, null, null]);
+  await h.emit('mode:set', 'meeting');
+  assert.equal(h.panel().width, 624);
+  await h.emit('mode:set', 'screen');
+  assert.deepEqual([h.panel().width, h.panel().height], [small.width, small.height]);
+  // The next start: the last mode, its size, and the same place.
+  const next = start({ settings: { ...h.saved } });
+  assert.deepEqual(next.panel(), h.panel());
+  // The way back to the normal size is for this mode alone.
+  next.saved.panelW = 700;
+  next.emit('panel:size-normal');
+  assert.equal(next.panel().width, 440);
+  assert.equal(next.saved.panelW, 700);
+});
+
+test('screen mode: there and back leaves a panel that nobody dragged where it was; nothing else is a mode', async () => {
+  const h = start();
+  const before = h.win.b;
+  await h.emit('mode:set', 'screen');
+  await h.emit('mode:set', 'meeting');
+  assert.deepEqual(h.win.b, before);
+  assert.equal(await h.emit('mode:set', 'exam'), 'meeting');
+  assert.equal(h.saved.panelMode, 'meeting');
+});
+
+test('screen mode: a running session ends only when the person says so', async () => {
+  const h = start();
+  h.listening = true; h.answer = 1; // Keep the session
+  assert.equal(await h.emit('mode:set', 'screen'), 'meeting');
+  assert.deepEqual([h.listening, h.stops, h.panel().width], [true, 0, 624]);
+  assert.deepEqual(JSON.parse(JSON.stringify(h.asked[0].buttons)), ['End session', 'Keep the session']);
+  h.answer = 0;
+  assert.equal(await h.emit('mode:set', 'screen'), 'screen');
+  assert.deepEqual([h.listening, h.stops, h.panel().width], [false, 1, 440]);
+  await h.emit('mode:set', 'meeting');
+  assert.equal(h.asked.length, 2, 'no question on the way back, and cue does not listen by itself');
+  assert.equal(h.listening, false);
 });
 
 test('the page: five edges in the panel, a line on them, and the plain arrow while cue is hidden from shares', () => {
