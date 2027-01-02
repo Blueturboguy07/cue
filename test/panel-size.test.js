@@ -13,17 +13,21 @@ const SECOND = { bounds: { x: 1470, y: 0, width: 2560, height: 1440 }, workArea:
 const DEFAULTS = { windowX: null, windowY: null, windowScreen: '', panelW: null, panelH: null };
 
 // main.js from the window's numbers to the end of createWindow, and its drag messages.
-function start({ displays = [LAPTOP], settings = {}, drawn = 480 } = {}) {
+function start({ displays = [LAPTOP], settings = {}, drawn = 480, newMax = Infinity } = {}) {
   const main = readSource('main.js');
   const from = main.indexOf('// -------- window --------');
   const create = fnFrom(main, 'function createWindow() {');
   const drags = main.slice(main.indexOf('let windowDrag = null;'), main.indexOf('// Only the system settings panes.'));
   const saved = { ...DEFAULTS, ...settings };
   const on = {}; const screenOn = {}; const sent = [];
-  const h = { displays, saved, sent, pointer: { x: 0, y: 0 }, ticks: new Map(), win: null, drawn };
+  const h = { displays, saved, sent, pointer: { x: 0, y: 0 }, ticks: new Map(), win: null, drawn, newMax };
   const overlap = (a, b) => Math.max(0, Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x)) * Math.max(0, Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y));
   class BrowserWindow {
-    constructor(o) { this.b = { x: o.x, y: o.y, width: o.width, height: o.height }; h.win = this; this.webContents = { on: (n, f) => { if (n === 'did-finish-load') this.loaded = f; } }; }
+    constructor(o) {
+      this.b = { x: o.x, y: o.y, width: Math.min(o.width, h.newMax), height: o.height }; // Windows: a new window is no wider than the screen
+      this.webContents = { on: (n, f) => { if (n === 'did-finish-load') this.loaded = f; } };
+      h.win = this;
+    }
     getBounds() { return { ...this.b }; }
     setBounds(b) { this.b = { ...b }; }
     getPosition() { return [this.b.x, this.b.y]; }
@@ -101,10 +105,10 @@ test('the right edge, the left edge and the bottom follow the pointer; the oppos
   assert.deepEqual([f.left, f.right, f.height], [e.left, e.right + 25, e.height + 35], 'lower right corner');
 });
 
-test('never smaller than 360 x 320, never past the screen', () => {
+test('never smaller than 360 x 360, never past the screen', () => {
   const h = start();
   h.drag('se', -2000, -2000);
-  assert.deepEqual([h.panel().width, h.panel().height], [360, 320]);
+  assert.deepEqual([h.panel().width, h.panel().height], [360, 360]);
   h.drag('se', 5000, 5000);
   assert.ok(inView(h.panel(), LAPTOP), JSON.stringify(h.panel()));
   h.drag('w', -5000, 0);
@@ -131,6 +135,7 @@ test('a smaller screen: the whole panel is in view, and the size comes back on t
   // The normal size on such a screen: the window ends at the screen too (the answer gives way).
   const normal = start({ displays: [SMALL] });
   assert.equal(normal.win.b.height, 492);
+  assert.equal(start({ displays: [SMALL], newMax: 960 }).panel().width, 624, 'Windows');
   // While cue runs: the scale or the resolution changes.
   h.screens([SMALL]);
   assert.ok(inView(h.panel(), SMALL), JSON.stringify(h.panel()));

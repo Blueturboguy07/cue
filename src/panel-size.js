@@ -13,7 +13,7 @@ const EDGE = 8;         // the panel stays this far from the edge of the screen
 
 const NORMAL_W = 624;
 const MIN_W = 360;
-const MIN_H = 320;
+const MIN_H = 360;
 
 const EDGES = ['w', 'e', 's', 'sw', 'se'];
 

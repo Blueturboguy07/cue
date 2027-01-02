@@ -2391,6 +2391,7 @@
   cue.on('panel:size', ({ h, normal }) => {
     const root = document.documentElement;
     root.classList.toggle('own-height', h !== null);
+    root.classList.toggle('low-panel', h !== null && h < 460);
     root.style.setProperty('--panel-h', `${h || 0}px`);
     $('#s-normal-size').disabled = normal;
     followPanel();

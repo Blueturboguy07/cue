@@ -231,7 +231,8 @@ button:focus-visible { outline: 2px solid rgba(96,165,250,0.95); outline-offset:
 /* ---- The edges that change the size ---- */
 /* A thin line on the edge under the pointer, and a quiet mark in the lower right corner. Both are drawn in the
    panel, so a screen share without cue does not show them, and the pointer there stays the plain arrow. */
-.grip { position: absolute; z-index: 3; touch-action: none; }
+/* Windows gives a press on a fully clear pixel to the app behind, so the 4 px outside the panel need a trace of color. */
+.grip { position: absolute; z-index: 3; touch-action: none; background: rgba(0,0,0,0.01); }
 .grip-w, .grip-e { top: 24px; bottom: 24px; width: 14px; cursor: ew-resize; }
 .grip-s { left: 24px; right: 24px; bottom: -4px; height: 14px; cursor: ns-resize; }
 .grip-w { left: -4px; }
@@ -1057,3 +1058,7 @@ html.own-height #panel-main > #cue-status { flex-shrink: 1; min-height: 52px; ov
   #history-btn > span:not(.ic) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   #history-btn { padding: 7px 10px; }
 }
+/* A low panel (renderer.js, under 460 px): the lines of the answer come first. */
+html.low-panel .category-pill { display: none; }
+html.low-panel .response-sep { margin: 2px 0; }
+html.low-panel .ai-text { margin-top: 6px; }

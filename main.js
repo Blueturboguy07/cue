@@ -405,6 +405,9 @@ function createWindow() {
   }
 
   win = new BrowserWindow(winOptions);
+  // Windows makes a new window no wider than the screen, and the panel takes its width from the window: with a
+  // scale of 150 % or a wide panel it came out too narrow. The same bounds again are taken as they are.
+  win.setBounds(panelSize.windowBounds(startAt, panelNow, workArea));
   // An update message waiting for an answer is shown again in a new or reloaded page.
   win.webContents.on('did-finish-load', resendUpdateMessages);
 
