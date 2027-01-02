@@ -5,10 +5,12 @@
 // other apps and changes nothing in them, and an app that loses the keyboard to cue's text box is told so.
 //
 //   macOS: a non-activating panel. It can be the key window only while it has, or asks for, the keyboard.
+//     Electron's window type "panel" is only a part of that; cue_share.node (native/mac-share) does the rest.
 //   Windows: a window that a press does not activate (WS_EX_NOACTIVATE), again until cue asks for the keyboard.
 //   Linux: no change. What a press does there is the choice of the window manager.
 const ON_TOP = ['screen-saver', 1]; // the level of cue's panel (main.js createWindow)
 const SETTLE_MS = 50; // after a blur: the time in which another window of cue can get the focus
+const HAND_BACK_MS = 400; // app.hide() works a moment later: macOS makes the app before cue the active one
 
 /** The BrowserWindow options that make the panel leave the focus where it is. */
 function panelWindowOptions(platform) {
@@ -19,9 +21,10 @@ function panelWindowOptions(platform) {
 
 /**
  * `getWindow()`: cue's panel. `cueHasFocus()`: any window of cue has the keyboard. `hideApp()`: app.hide.
+ * `macShare()`: cue_share.node, or null when it is missing (a press on the panel then makes cue the active app).
  * `screenReader()`: VoiceOver is on. It moves the keyboard with its own commands, so the panel must accept it.
  */
-function createPanelKeyboard({ platform, getWindow, cueHasFocus, hideApp = () => {}, screenReader = () => false, later = setTimeout }) {
+function createPanelKeyboard({ platform, getWindow, cueHasFocus, hideApp = () => {}, macShare = () => null, screenReader = () => false, later = setTimeout }) {
   const managed = platform === 'darwin' || platform === 'win32';
   let dialogs = 0;
 
@@ -54,6 +57,7 @@ function createPanelKeyboard({ platform, getWindow, cueHasFocus, hideApp = () =>
   /** The person is in another app: a press on the panel takes nothing again. Not while cue has the keyboard. */
   function settle() {
     const w = panel();
+    if (w && platform === 'darwin') macShare()?.keepOtherAppActive?.();
     if (w && !dialogs && !cueHasFocus()) setFocusable(w, platform === 'darwin' && !!screenReader());
   }
 
@@ -80,7 +84,9 @@ function createPanelKeyboard({ platform, getWindow, cueHasFocus, hideApp = () =>
    * (Electron's dock.hide marks it as a window that app.hide leaves alone).
    */
   function handBack() {
-    if (platform === 'darwin' && !cueHasFocus()) hideApp();
+    if (platform !== 'darwin' || cueHasFocus()) return;
+    hideApp();
+    later(() => macShare()?.unhideQuietly?.(), HAND_BACK_MS);
   }
 
   return { take, settle, blurred, changed, duringDialog, handBack };

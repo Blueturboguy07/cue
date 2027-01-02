@@ -11,7 +11,12 @@
 // draws a menu bar item outside the app: the 0.2.23 draft check found no status window of cue's process in the
 // window list, and the item showed in captures); -N when N of them are still in captures. cue keeps its menu bar
 // item while protected only on a result above 0 (src/tray.js).
-// Both must run on the main thread: Electron's main process runs JavaScript there.
+// keepOtherAppActive() tells the window server that a press on cue's panel does not make cue the active app, and
+// returns the number of panels (src/panel-keyboard.js). AppKit sets this mark for an NSPanel with the style
+// NSWindowStyleMaskNonactivatingPanel. Electron's window type "panel" has that style but is no NSPanel, so AppKit
+// leaves the mark out (measured on macOS 15 and 26 with Electron 33: a press made cue the active app).
+// unhideQuietly() ends the "hidden" state that app.hide() gives cue, and leaves the other app active.
+// All must run on the main thread: Electron's main process runs JavaScript there.
 //
 // Node-API (ABI-stable) with the few declarations it needs written out, so it builds with clang alone (no
 // node-gyp, no headers): scripts/build-mac-share.js. The napi_* symbols come from the Electron binary at load
@@ -77,6 +82,31 @@ static napi_value StatusItemsHiddenFromCapture(napi_env env, napi_callback_info 
   return result;
 }
 
+@interface NSWindow (CuePreventsActivation)
+- (void)_setPreventsActivation:(BOOL)prevents; // AppKit's own setter of the mark; there is no public one
+@end
+
+static napi_value KeepOtherAppActive(napi_env env, napi_callback_info info) {
+  (void)info;
+  int32_t count = 0;
+  for (NSWindow *window in [NSApp windows]) {
+    if (([window styleMask] & NSWindowStyleMaskNonactivatingPanel) == 0) continue;
+    if (![window respondsToSelector:@selector(_setPreventsActivation:)]) continue;
+    [window _setPreventsActivation:YES];
+    count++;
+  }
+  napi_value result = NULL;
+  napi_create_int32(env, count, &result);
+  return result;
+}
+
+static napi_value UnhideQuietly(napi_env env, napi_callback_info info) {
+  (void)env;
+  (void)info;
+  [NSApp unhideWithoutActivation];
+  return NULL;
+}
+
 __attribute__((visibility("default"))) napi_value napi_register_module_v1(napi_env env, napi_value exports) {
   napi_value fn = NULL;
   if (napi_create_function(env, "setStatusItemSharing", CUE_NAPI_AUTO_LENGTH, SetStatusItemSharing, NULL, &fn) == 0) {
@@ -85,6 +115,14 @@ __attribute__((visibility("default"))) napi_value napi_register_module_v1(napi_e
   napi_value check = NULL;
   if (napi_create_function(env, "statusItemsHiddenFromCapture", CUE_NAPI_AUTO_LENGTH, StatusItemsHiddenFromCapture, NULL, &check) == 0) {
     napi_set_named_property(env, exports, "statusItemsHiddenFromCapture", check);
+  }
+  napi_value keep = NULL;
+  if (napi_create_function(env, "keepOtherAppActive", CUE_NAPI_AUTO_LENGTH, KeepOtherAppActive, NULL, &keep) == 0) {
+    napi_set_named_property(env, exports, "keepOtherAppActive", keep);
+  }
+  napi_value unhide = NULL;
+  if (napi_create_function(env, "unhideQuietly", CUE_NAPI_AUTO_LENGTH, UnhideQuietly, NULL, &unhide) == 0) {
+    napi_set_named_property(env, exports, "unhideQuietly", unhide);
   }
   return exports;
 }

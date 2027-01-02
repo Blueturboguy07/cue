@@ -127,11 +127,13 @@ function captureProtectionOn() {
   return !process.env.CUE_NO_PROTECT && WIN_IS_LOCAL_CONSOLE_SESSION && !isLinux && WIN_SUPPORTS_CONTENT_PROTECTION;
 }
 // Who has the keyboard: the app the person is in, or cue's panel (src/panel-keyboard.js says when).
+let macShareFile; // cue_share.node, loaded at the first use
 const panelKeyboard = createPanelKeyboard({
   platform: process.platform,
   getWindow: () => win,
   cueHasFocus: () => !!BrowserWindow.getFocusedWindow(),
   hideApp: () => app.hide(),
+  macShare: () => (macShareFile === undefined ? (macShareFile = loadMacShare()) : macShareFile),
   screenReader: () => app.accessibilitySupportEnabled,
 });
 app.on('browser-window-blur', panelKeyboard.blurred);
