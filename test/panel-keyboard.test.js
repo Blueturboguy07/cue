@@ -37,10 +37,13 @@ test('a text box takes the keyboard, and the next press into another app gives i
     k.take();
     assert.equal(w.focusable, true);
     assert.equal(w.calls.at(-1), 'focus');
-    k.rest(); // the blur of another window of cue: the panel still has the keyboard
+    k.settle(); // the pointer moves over the panel while the person types in it
     assert.equal(w.focusable, true);
     w.focused = false;
-    k.rest();
+    k.blurred();
+    // Windows: not yet. With the Start menu open, Electron's setFocusable made Chrome flash in the taskbar.
+    assert.equal(w.focusable, platform === 'win32');
+    k.settle(); // the pointer is on the panel again
     assert.equal(w.focusable, false, `${platform}: a press on a button must take nothing again`);
     assert.equal(w.onTop, true);
   }
@@ -54,11 +57,11 @@ test('Windows: setFocusable activates the window below cue, so cue is not above 
 
 test('a file box keeps the keyboard until it closes, and Linux is not changed', async () => {
   const w = fakeWindow(), k = keyboardFor('win32', w);
-  const answer = await k.duringDialog(async () => { w.focused = false; k.rest(); assert.equal(w.focusable, true); return 'file'; });
+  const answer = await k.duringDialog(async () => { w.focused = false; k.settle(); assert.equal(w.focusable, true); return 'file'; });
   assert.equal(answer, 'file');
   assert.equal(w.focusable, false);
   const l = fakeWindow(), linux = keyboardFor('linux', l);
-  linux.take(); linux.rest(); linux.handBack();
+  linux.take(); linux.blurred(); linux.settle(); linux.changed(); linux.handBack();
   assert.deepEqual(l.calls, []);
 });
 
@@ -66,7 +69,7 @@ test('VoiceOver can move the keyboard into the panel, and macOS gets the front b
   const w = fakeWindow();
   let hidden = 0;
   const k = keyboardFor('darwin', w, { screenReader: () => true, hideApp: () => { hidden += 1; } });
-  k.rest();
+  k.changed();
   assert.equal(w.focusable, true);
   k.handBack();
   assert.equal(hidden, 1);
@@ -75,7 +78,9 @@ test('VoiceOver can move the keyboard into the panel, and macOS gets the front b
   assert.equal(hidden, 1, 'not while the person types in cue');
 });
 
-test('the page says at each press if it is into a text box', () => {
+test('the page says at each press if it is into a text box, and when the pointer is on the panel again', () => {
+  assert.match(main, /if \(!v\) panelKeyboard\.settle\(\);[^\n]*\n\s+mouseIgnored = /);
+  assert.match(renderer, /window\.addEventListener\('blur', \(\) => \{ lostKeyboard = true; \}\);/);
   assert.match(renderer, /const TEXT_BOX = '#input-area, textarea, input:not\(\[type="range"\]\):not\(\[type="checkbox"\]\)';/);
   assert.match(renderer, /addEventListener\('mousedown', \(e\) => \{ selecting = false; cue\.panelPressed\(!!e\.target\.closest\(TEXT_BOX\)\); \}, true\)/);
   assert.match(main, /ipcMain\.on\('panel:press', [\s\S]{0,300}if \(wantsKeyboard\) panelKeyboard\.take\(\);/);

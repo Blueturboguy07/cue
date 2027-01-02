@@ -134,11 +134,11 @@ const panelKeyboard = createPanelKeyboard({
   hideApp: () => app.hide(),
   screenReader: () => app.accessibilitySupportEnabled,
 });
-app.on('browser-window-blur', panelKeyboard.rest);
-app.on('accessibility-support-changed', panelKeyboard.rest);
+app.on('browser-window-blur', panelKeyboard.blurred);
+app.on('accessibility-support-changed', panelKeyboard.changed);
 report.setupCueReport({
   slug: publikModule.APP_SLUG, key: () => publikModule.readCredential()?.key, origin: process.env.PUBLIK_ORIGIN,
-  mainWindow: () => win, protect: captureProtectionOn, onClosed: () => { panelKeyboard.rest(); panelKeyboard.handBack(); },
+  mainWindow: () => win, protect: captureProtectionOn, onClosed: () => { panelKeyboard.changed(); panelKeyboard.handBack(); },
 });
 // Tells the main window's page (preload.js cue.captureProtected) that cue is kept out of captures.
 const CAPTURE_PROTECTED_ARG = '--cue-capture-protected';
@@ -1824,6 +1824,7 @@ let cursorWatch = null;
 let lastCursorKey = '';
 ipcMain.on('mouse:ignore', (_e, v) => {
   if (!win || win.isDestroyed()) return;
+  if (!v) panelKeyboard.settle(); // the pointer is on the panel: a press can follow
   mouseIgnored = !!v && !isLinux;
   win.setIgnoreMouseEvents(mouseIgnored, { forward: true });
   if (mouseIgnored) startCursorWatch(); else stopCursorWatch();

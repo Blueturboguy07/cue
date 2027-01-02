@@ -34,7 +34,8 @@ function createPanelKeyboard({ platform, getWindow, cueHasFocus, hideApp = () =>
     if (w.isFocusable() === focusable) return;
     if (platform !== 'win32') { w.setFocusable(focusable); return; }
     // Windows: Electron's setFocusable also activates the next window below this one and gives cue a taskbar
-    // button. Below the on-top windows, the next one is the app the person is in, so nothing moves.
+    // button. Below the on-top windows, the next one is the app the person is in, so nothing moves. In another
+    // moment (the Start menu is open) Windows refuses it and that app flashes in the taskbar: see blurred().
     const onTop = w.isAlwaysOnTop();
     if (onTop) w.setAlwaysOnTop(false);
     w.setFocusable(focusable);
@@ -50,20 +51,27 @@ function createPanelKeyboard({ platform, getWindow, cueHasFocus, hideApp = () =>
     w.focus();
   }
 
-  /** A window of cue lost the keyboard: when no other one has it, a press on the panel takes nothing again. */
-  function rest() {
-    if (!managed) return;
-    later(() => {
-      const w = panel();
-      if (w && !dialogs && !cueHasFocus()) setFocusable(w, platform === 'darwin' && !!screenReader());
-    }, SETTLE_MS);
+  /** The person is in another app: a press on the panel takes nothing again. Not while cue has the keyboard. */
+  function settle() {
+    const w = panel();
+    if (w && !dialogs && !cueHasFocus()) setFocusable(w, platform === 'darwin' && !!screenReader());
+  }
+
+  /** A window of cue lost the keyboard. Windows waits until the pointer is on the panel again (main.js mouse:ignore). */
+  function blurred() {
+    if (platform === 'darwin') later(settle, SETTLE_MS);
+  }
+
+  /** A window of cue over the panel is closed, or VoiceOver was switched on or off. */
+  function changed() {
+    if (managed) later(settle, SETTLE_MS);
   }
 
   /** A file box of the system over the panel: it belongs to a window with the keyboard, as in every app. */
   async function duringDialog(open) {
     dialogs += 1;
     take();
-    try { return await open(); } finally { dialogs -= 1; rest(); }
+    try { return await open(); } finally { dialogs -= 1; changed(); }
   }
 
   /**
@@ -75,7 +83,7 @@ function createPanelKeyboard({ platform, getWindow, cueHasFocus, hideApp = () =>
     if (platform === 'darwin' && !cueHasFocus()) hideApp();
   }
 
-  return { take, rest, duringDialog, handBack };
+  return { take, settle, blurred, changed, duringDialog, handBack };
 }
 
 module.exports = { panelWindowOptions, createPanelKeyboard };
