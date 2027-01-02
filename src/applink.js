@@ -35,7 +35,7 @@ const CONSENT_TIMEOUT_MS = 120_000;
  * carries setContentProtection — so a consent prompt does not show up in a
  * screen share, which for this particular prompt is the right default.
  */
-function askInWindow(win, copy, scope) {
+function askInWindow(win, copy, scope, takeKeyboard) {
   const id = `consent-${++consentSeq}`;
 
   return new Promise((resolve) => {
@@ -60,6 +60,7 @@ function askInWindow(win, copy, scope) {
     // cue deliberately never steals focus — except here. A question about who
     // may read your screen activity is the one thing that should interrupt.
     if (!win.isVisible()) win.show();
+    if (takeKeyboard) takeKeyboard(); // the panel takes no keyboard by itself (src/panel-keyboard.js): Escape must say no
     app.focus({ steal: true });
     win.focus();
 
@@ -72,7 +73,7 @@ async function requestConsent(request, deps) {
   const copy = consentCopy(request);
   const win = deps && deps.getWindow ? deps.getWindow() : null;
 
-  if (win && !win.isDestroyed()) return askInWindow(win, copy, request.scope);
+  if (win && !win.isDestroyed()) return askInWindow(win, copy, request.scope, deps.takeKeyboard);
 
   // No window to ask in — during startup, or after the renderer died. Activate
   // first for the same reason as above, or this panel is equally unclickable.

@@ -2349,6 +2349,7 @@ function launchApp() {
     // Looked up rather than captured: the window is recreated on 'activate',
     // so a reference taken at startup goes stale.
     getWindow: () => win,
+    takeKeyboard: () => panelKeyboard.take(),
   });
 
   createWindow();

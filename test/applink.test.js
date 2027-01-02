@@ -290,3 +290,16 @@ test('a publik API key is reported as a boolean only — the pk_ value never lea
   assert.equal(state.provider, 'publik');
   assert.doesNotMatch(JSON.stringify(state), /pk_/);
 });
+
+test('the question of an assistant in the window of cue gets the keyboard, so that Escape and Return answer it', async () => {
+  const { applink } = loadAppLink();
+  const calls = [];
+  const win = { isDestroyed: () => false, isVisible: () => true, once() {}, removeListener() {}, focus: () => calls.push('focus'), webContents: { send: () => calls.push('question') } };
+  const real = global.setTimeout;
+  global.setTimeout = (fn) => { calls.push('timer'); return fn; }; // nobody answers: no 2 minutes here
+  try {
+    void applink.requestConsent({ callerName: 'Iris', scope: 'slides', verification: 'none' }, { getWindow: () => win, takeKeyboard: () => calls.push('keyboard') });
+  } finally { global.setTimeout = real; }
+  assert.deepEqual(calls.filter((c) => c !== 'timer'), ['keyboard', 'focus', 'question']);
+  assert.match(require('fs').readFileSync(require('path').join(__dirname, '..', 'main.js'), 'utf8'), /takeKeyboard: \(\) => panelKeyboard\.take\(\),/);
+});
