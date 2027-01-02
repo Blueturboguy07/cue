@@ -2341,7 +2341,7 @@ function launchApp() {
       windowAlive: !!(win && !win.isDestroyed()),
       slides: slideStore.list(),
     }),
-    setCapturing,
+    setCapturing: switchCapturing, // as the button in the bar does: isListening() knows it while the session starts
     screenMode: () => panelMode() === 'screen',
     getSlides: () => slideStore.list(),
     getSlidesConsent: (callerId) => store.getSlidesConsent(callerId),

@@ -150,6 +150,28 @@ test('screen mode never listens: not from the bar, not from another program', as
   assert.deepEqual(plain(handler({ active: true }, { caller: { name: 'x' } })), { capturing: false });
 });
 
+test('a session that an assistant started or stopped counts as one of the person: the switch and the button know it', async () => {
+  const settings = { panelMode: 'meeting', sttProvider: 'local' };
+  let loaded;
+  const ctx = vm.createContext({
+    state: { capturing: false }, desiredCaptureState: false, captureTransition: Promise.resolve(false), transcript: [], send() {}, console: { log() {} },
+    store: { getSettings: () => settings }, ipcMain: { handle: (n, f) => { ctx[n] = f; } }, panelMode: () => settings.panelMode, startSttSession() {},
+    localWhisperTranscriber: { forceStop: async () => {} }, startLocalWhisper: () => new Promise((done) => { loaded = done; }),
+    createSlideStore: () => ({}), getSlidesConfig: () => ({}), startSlideLoop() {}, stopSlideLoop() {}, stopFlushLoop() {}, stopStreamingSTT() {}, takeHeldAudio() {}, sendHeldAudio: async () => {}, stopLocalWhisper: async () => {},
+    meetingMemory: null, slideStore: null, buffers: {}, ...Object.fromEntries(['publikSttBatchers', 'vad', 'ringBuffers'].map((n) => [n, { you: { reset() {}, clear() {} }, them: { reset() {}, clear() {} } }])),
+  });
+  // What main.js gives to src/applink.js.
+  const given = /startAppLink\(\{[\s\S]*?\n {4}setCapturing(?:: (\w+))?,/.exec(main)[1] || 'setCapturing';
+  vm.runInContext(`let sttDisabled = false, slideDisabled, slideTxCursor, slideLastHash, slideStableCount; ${fnFrom(main, 'async function setCapturing(active) {')}\n${between('function isListening()', "ipcMain.handle('capture:state'")}; assistant = ${given}; listening = isListening;`, ctx);
+  const starts = ctx.assistant(true); // the local model takes some seconds to load
+  await new Promise(setImmediate);
+  assert.equal(ctx.listening(), true, 'the switch to screen mode must ask now, or cue listens in screen mode a moment later');
+  loaded(); await starts;
+  assert.equal(ctx.state.capturing, true);
+  await ctx['capture:toggle']();
+  assert.equal(ctx.state.capturing, false, 'the first press on End session ends it');
+});
+
 test('the microphone is not asked for and not needed in screen mode; the screen still is', async () => {
   const start = async (panelMode, { mic, screen }) => {
     const asked = [];
