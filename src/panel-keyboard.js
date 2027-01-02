@@ -92,7 +92,7 @@ function createPanelKeyboard({ platform, getWindow, cueHasFocus, activateApp = (
    * (Electron's dock.hide marks it as a window that app.hide leaves alone).
    */
   function handBack() {
-    if (platform !== 'darwin' || cueHasFocus()) return;
+    if (platform !== 'darwin' || dialogs || cueHasFocus()) return; // app.hide would hide the file box too
     hideApp();
     later(() => macShare()?.unhideQuietly?.(), HAND_BACK_MS);
   }

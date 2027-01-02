@@ -61,6 +61,11 @@ test('macOS: a second start of cue gives the front back to the app the person is
   assert.deepEqual(run('darwin', false), ['hide', 'unhide']);
   assert.deepEqual(run('darwin', true), [], 'an open window of cue got the keyboard: it keeps it');
   assert.deepEqual(run('win32', false), []);
+  // A file box of the system is no window of cue, so cueHasFocus is false. app.hide would take it off the screen.
+  const calls = [];
+  const keyboard = createPanelKeyboard({ platform: 'darwin', getWindow: () => null, cueHasFocus: () => false, hideApp: () => calls.push('hide'), later: (fn) => fn() });
+  keyboard.duringDialog(() => { keyboard.startedAgain(); return new Promise(() => {}); });
+  assert.deepEqual(calls, [], 'an open file box stays');
   // In launchApp: a person who came through the permission window has it too.
   assert.match(fnFrom(readSource('main.js'), 'function launchApp() {'), /app\.on\('activate', panelKeyboard\.startedAgain\);/);
 });
