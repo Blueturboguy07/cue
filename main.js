@@ -134,7 +134,6 @@ const panelKeyboard = createPanelKeyboard({
   cueHasFocus: () => !!BrowserWindow.getFocusedWindow(),
   hideApp: () => app.hide(),
   macShare: () => (macShareFile === undefined ? (macShareFile = loadMacShare()) : macShareFile),
-  screenReader: () => app.accessibilitySupportEnabled,
 });
 app.on('browser-window-blur', panelKeyboard.blurred);
 app.on('accessibility-support-changed', panelKeyboard.changed);
@@ -456,7 +455,7 @@ function createWindow() {
       });
     }
   });
-  win.webContents.once('did-finish-load', () => panelKeyboard.handBack());
+  win.webContents.once('did-finish-load', () => { panelKeyboard.changed(); panelKeyboard.handBack(); });
   win.webContents.on('render-process-gone', (_e, d) => {
     console.log('[cue] renderer gone', JSON.stringify(d));
     recordEvent({ level: 'fatal', event: 'renderer_gone', code: d && d.reason, msg: 'renderer process ended: ' + JSON.stringify(d), frame: 'BrowserWindow' });

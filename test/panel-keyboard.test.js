@@ -69,8 +69,8 @@ test('VoiceOver can move the keyboard into the panel, and macOS gets the front b
   const w = fakeWindow();
   let hidden = 0;
   const native = [];
-  const macShare = () => ({ keepOtherAppActive: () => native.push('keep'), unhideQuietly: () => native.push('unhide') });
-  const k = keyboardFor('darwin', w, { screenReader: () => true, hideApp: () => { hidden += 1; }, macShare });
+  const macShare = () => ({ keepOtherAppActive: () => native.push('keep'), unhideQuietly: () => native.push('unhide'), voiceOverOn: () => 1 });
+  const k = keyboardFor('darwin', w, { hideApp: () => { hidden += 1; }, macShare });
   k.changed();
   assert.equal(w.focusable, true);
   k.handBack();
@@ -81,7 +81,7 @@ test('VoiceOver can move the keyboard into the panel, and macOS gets the front b
   assert.deepEqual(native, ['keep', 'unhide']);
   // Electron's window type "panel" alone: a press still made cue the active app (macOS 15).
   const source = readSource('native/mac-share/cue_share.m');
-  for (const name of ['keepOtherAppActive', 'unhideQuietly']) assert.ok(source.includes(`napi_create_function(env, "${name}"`), name);
+  for (const name of ['keepOtherAppActive', 'unhideQuietly', 'voiceOverOn']) assert.ok(source.includes(`napi_create_function(env, "${name}"`), name);
 });
 
 test('the page says at each press if it is into a text box, and when the pointer is on the panel again', () => {

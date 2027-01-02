@@ -22,9 +22,9 @@ function panelWindowOptions(platform) {
 /**
  * `getWindow()`: cue's panel. `cueHasFocus()`: any window of cue has the keyboard. `hideApp()`: app.hide.
  * `macShare()`: cue_share.node, or null when it is missing (a press on the panel then makes cue the active app).
- * `screenReader()`: VoiceOver is on. It moves the keyboard with its own commands, so the panel must accept it.
+ * VoiceOver moves the keyboard with its own commands, so the panel accepts it all the time while VoiceOver runs.
  */
-function createPanelKeyboard({ platform, getWindow, cueHasFocus, hideApp = () => {}, macShare = () => null, screenReader = () => false, later = setTimeout }) {
+function createPanelKeyboard({ platform, getWindow, cueHasFocus, hideApp = () => {}, macShare = () => null, later = setTimeout }) {
   const managed = platform === 'darwin' || platform === 'win32';
   let dialogs = 0;
 
@@ -57,8 +57,10 @@ function createPanelKeyboard({ platform, getWindow, cueHasFocus, hideApp = () =>
   /** The person is in another app: a press on the panel takes nothing again. Not while cue has the keyboard. */
   function settle() {
     const w = panel();
-    if (w && platform === 'darwin') macShare()?.keepOtherAppActive?.();
-    if (w && !dialogs && !cueHasFocus()) setFocusable(w, platform === 'darwin' && !!screenReader());
+    if (!w) return;
+    const share = platform === 'darwin' ? macShare() : null;
+    share?.keepOtherAppActive?.();
+    if (!dialogs && !cueHasFocus()) setFocusable(w, !!share?.voiceOverOn?.());
   }
 
   /** A window of cue lost the keyboard. Windows waits until the pointer is on the panel again (main.js mouse:ignore). */
@@ -66,7 +68,7 @@ function createPanelKeyboard({ platform, getWindow, cueHasFocus, hideApp = () =>
     if (platform === 'darwin') later(settle, SETTLE_MS);
   }
 
-  /** A window of cue over the panel is closed, or VoiceOver was switched on or off. */
+  /** cue starts, a window of cue over the panel is closed, or a screen reader comes or goes. */
   function changed() {
     if (managed) later(settle, SETTLE_MS);
   }

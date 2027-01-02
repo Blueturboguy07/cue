@@ -16,6 +16,7 @@
 // NSWindowStyleMaskNonactivatingPanel. Electron's window type "panel" has that style but is no NSPanel, so AppKit
 // leaves the mark out (measured on macOS 15 and 26 with Electron 33: a press made cue the active app).
 // unhideQuietly() ends the "hidden" state that app.hide() gives cue, and leaves the other app active.
+// voiceOverOn() is 1 while VoiceOver runs.
 // All must run on the main thread: Electron's main process runs JavaScript there.
 //
 // Node-API (ABI-stable) with the few declarations it needs written out, so it builds with clang alone (no
@@ -100,6 +101,13 @@ static napi_value KeepOtherAppActive(napi_env env, napi_callback_info info) {
   return result;
 }
 
+static napi_value VoiceOverOn(napi_env env, napi_callback_info info) {
+  (void)info;
+  napi_value result = NULL;
+  napi_create_int32(env, [[NSWorkspace sharedWorkspace] isVoiceOverEnabled] ? 1 : 0, &result);
+  return result;
+}
+
 static napi_value UnhideQuietly(napi_env env, napi_callback_info info) {
   (void)env;
   (void)info;
@@ -123,6 +131,10 @@ __attribute__((visibility("default"))) napi_value napi_register_module_v1(napi_e
   napi_value unhide = NULL;
   if (napi_create_function(env, "unhideQuietly", CUE_NAPI_AUTO_LENGTH, UnhideQuietly, NULL, &unhide) == 0) {
     napi_set_named_property(env, exports, "unhideQuietly", unhide);
+  }
+  napi_value voiceOver = NULL;
+  if (napi_create_function(env, "voiceOverOn", CUE_NAPI_AUTO_LENGTH, VoiceOverOn, NULL, &voiceOver) == 0) {
+    napi_set_named_property(env, exports, "voiceOverOn", voiceOver);
   }
   return exports;
 }
