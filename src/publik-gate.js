@@ -95,7 +95,7 @@ function withPopupSignIn(embedUrl) {
  * (a partition with no "persist:" prefix). `result` resolves "done" when the page reaches /embed/done
  * (the flow is over: signed in, and the plans were answered or not needed), else "closed".
  * `show: false` keeps the view off screen (the proof script uses it). `modal: false` keeps the view above
- * `parent` without making it a sheet (the main window is an overlay).
+ * `parent` without making it a sheet (the main window is an overlay). `hidden`: keepOutOfCaptures.
  */
 /**
  * A window size that fits the work area of the screen the pointer is on (blind test r2 #22: the 720 px view
@@ -137,16 +137,33 @@ function pointerWorkArea() {
   try { return screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea; } catch { return null; }
 }
 
-function openSignInView(embedUrl, { parent = null, modal = true, show = true, bounds = null } = {}) {
+/**
+ * cue is kept out of screen shares (main.js captureProtectionOn): keep a window of it out as well.
+ * `captureOptions(true)` goes into its BrowserWindow options, `keepOutOfCaptures(w)` is for the open window.
+ */
+const captureOptions = (hidden) => (hidden ? { skipTaskbar: true, ...(process.platform === "win32" ? { type: "toolbar" } : {}) } : {}); // type: not in Alt+Tab
+function keepOutOfCaptures(w) {
+  const keepOut = () => { if (!w.isDestroyed()) w.setContentProtection(true); };
+  keepOut();
+  w.on("show", keepOut); // Windows: a window that was hidden at the first call is in captures again when it is shown
+  if (process.platform === "darwin") w.setHiddenInMissionControl(true);
+}
+
+function openSignInView(embedUrl, { parent = null, modal = true, show = true, bounds = null, hidden = false } = {}) {
   let outcome = "closed";
   const area = pointerWorkArea();
   const view = new BrowserWindow({
     // `bounds`: a place chosen by the caller (the plan offer keeps cue's line in view: placeClearOf).
     ...(parent ? { parent, modal } : {}), ...fitToWorkArea(480, 720, area), ...(bounds || {}), minWidth: 320, minHeight: bounds ? Math.min(400, bounds.height) : 400,
-    show: false, title: "Sign in with publik", autoHideMenuBar: true, minimizable: false, maximizable: false, fullscreenable: false,
+    show: false, title: "Sign in with publik", autoHideMenuBar: true, minimizable: false, maximizable: false, fullscreenable: false, ...captureOptions(hidden),
     webPreferences: { partition: "publik-embed", contextIsolation: true, nodeIntegration: false, sandbox: true },
   });
   view.setMenuBarVisibility(false);
+  if (hidden) {
+    keepOutOfCaptures(view);
+    // A capture shows the pointer over a hidden window: the plain arrow, as in styles.css (html.capture-protected).
+    view.webContents.on("dom-ready", () => { view.webContents.insertCSS("*, *::before, *::after { cursor: default !important; }").catch(() => {}); });
+  }
   // One window may open from the view: publik's own /signin-popup, for "Continue with Google" and
   // "Continue with GitHub" (those two refuse to show in an embedded page). It is a child of the view, it keeps
   // its session in memory only, and nothing may open from it. Every other request is refused.
@@ -156,13 +173,14 @@ function openSignInView(embedUrl, { parent = null, modal = true, show = true, bo
       action: "allow",
       overrideBrowserWindowOptions: {
         parent: view, modal: false, ...fitToWorkArea(500, 680, area), minWidth: 320, minHeight: 400,
-        title: "Sign in with publik", autoHideMenuBar: true, minimizable: false, maximizable: false, fullscreenable: false,
+        title: "Sign in with publik", autoHideMenuBar: true, minimizable: false, maximizable: false, fullscreenable: false, ...captureOptions(hidden),
         webPreferences: { partition: "publik-embed", contextIsolation: true, nodeIntegration: false, sandbox: true },
       },
     };
   });
   view.webContents.on("did-create-window", (child) => {
     child.setMenuBarVisibility(false);
+    if (hidden) keepOutOfCaptures(child);
     child.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
     child.webContents.on("will-navigate", (e, url) => { if (!/^https:\/\//i.test(String(url))) e.preventDefault(); });
   });
@@ -250,4 +268,4 @@ function electronGateUI({ appName = app.getName(), width = 480, height = 380 } =
   };
 }
 
-module.exports = { electronGateUI, openSignInView, fitToWorkArea, pointerWorkArea, placeClearOf };
+module.exports = { electronGateUI, openSignInView, keepOutOfCaptures, fitToWorkArea, pointerWorkArea, placeClearOf };

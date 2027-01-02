@@ -233,7 +233,7 @@ test('Move to Applications wiring: after the update check (the proof never sees 
 test('D3 check fixes: the plan line stays while the page is open, the page leaves it in view, the answer keeps its link', () => {
   const offer = /async function offerPlanNow\([\s\S]*?\n\}/.exec(main)[0];
   assert.match(offer, /send\('status', \{ message: publik\.planOfferText\(store\.getSettings\(\)\.publik\), persist: true \}\);\n\s+const bounds = await planViewBounds\(\);/);
-  assert.match(offer, /openSignInView\(inside, \{ parent: [^}]+, modal: false, bounds \}\)/);
+  assert.match(offer, /openSignInView\(inside, \{ parent: [^}]+, modal: false, bounds, hidden: captureProtectionOn\(\) \}\)/);
   assert.match(renderer, /if \(!persist\) statusTimer = setTimeout\(hide, buttons\.length \? 30000 : 11000\);/);
   assert.match(renderer, /showStatus\(message, action && action\.kind \? publikActionButton\(action\) : undefined, \{ persist: !!persist \}\);/);
   assert.match(renderer, /link\.classList\.add\('answer-action'\); answerEl\.appendChild\(link\);/);

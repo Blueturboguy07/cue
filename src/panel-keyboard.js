@@ -97,7 +97,12 @@ function createPanelKeyboard({ platform, getWindow, cueHasFocus, activateApp = (
     later(() => macShare()?.unhideQuietly?.(), HAND_BACK_MS);
   }
 
-  return { take, settle, blurred, changed, duringDialog, handBack };
+  /** macOS: the person started cue again. A window of cue that got the keyboard by it keeps it. */
+  function startedAgain() {
+    if (platform === 'darwin') later(handBack, SETTLE_MS);
+  }
+
+  return { take, settle, blurred, changed, duringDialog, handBack, startedAgain };
 }
 
 module.exports = { panelWindowOptions, createPanelKeyboard };

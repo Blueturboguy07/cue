@@ -10,7 +10,7 @@
 const path = require('path');
 const { app, BrowserWindow, ipcMain } = require('electron');
 const { setupReport, openReport, openWaiting } = require('./electron-report.cjs');
-const { fitToWorkArea, pointerWorkArea } = require('./publik-gate');
+const { fitToWorkArea, pointerWorkArea, keepOutOfCaptures } = require('./publik-gate');
 
 const PAGES = ['answers', 'bar', 'transcript', 'setup', 'settings keys', 'settings transcription', 'settings resume', 'settings style', 'settings appearance'];
 const pages = [];
@@ -45,12 +45,7 @@ function openReportWindow() {
     skipTaskbar: true, minimizable: false, maximizable: false, fullscreenable: false,
     webPreferences: { preload: path.join(__dirname, 'report-preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true },
   });
-  if (hidden) {
-    const keepOut = () => w.setContentProtection(true);
-    keepOut();
-    w.on('show', keepOut); // Windows: a window that was hidden at the first call is in captures again when it is shown
-    if (process.platform === 'darwin') w.setHiddenInMissionControl(true);
-  }
+  if (hidden) keepOutOfCaptures(w);
   if (parent) w.setAlwaysOnTop(true, 'screen-saver', 1); // the level of cue's bar
   w.setMenuBarVisibility(false);
   w.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
