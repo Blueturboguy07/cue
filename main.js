@@ -28,6 +28,7 @@ const cueTray = require('./src/tray');
 const { offerMoveToApplications } = require('./src/move-to-applications');
 // "Report a Bug": the button in cue's bar, the tray menu, the taskbar menu (Windows) and the page's window.
 const report = require('./src/report');
+const { panelWindowOptions, createPanelKeyboard } = require('./src/panel-keyboard');
 // Every event also gives its codes (never its text) to a bug report.
 function recordEvent(event) { report.noteEvent(event); return appLink.recordEvent(event); }
 // Signed self-updates from publik's update feed (publik-updater.cjs, docs/updates.md).
@@ -125,9 +126,19 @@ const WIN_IS_LOCAL_CONSOLE_SESSION = !isWindows || process.env.SESSIONNAME === '
 function captureProtectionOn() {
   return !process.env.CUE_NO_PROTECT && WIN_IS_LOCAL_CONSOLE_SESSION && !isLinux && WIN_SUPPORTS_CONTENT_PROTECTION;
 }
+// Who has the keyboard: the app the person is in, or cue's panel (src/panel-keyboard.js says when).
+const panelKeyboard = createPanelKeyboard({
+  platform: process.platform,
+  getWindow: () => win,
+  cueHasFocus: () => !!BrowserWindow.getFocusedWindow(),
+  hideApp: () => app.hide(),
+  screenReader: () => app.accessibilitySupportEnabled,
+});
+app.on('browser-window-blur', panelKeyboard.rest);
+app.on('accessibility-support-changed', panelKeyboard.rest);
 report.setupCueReport({
   slug: publikModule.APP_SLUG, key: () => publikModule.readCredential()?.key, origin: process.env.PUBLIK_ORIGIN,
-  mainWindow: () => win, protect: captureProtectionOn,
+  mainWindow: () => win, protect: captureProtectionOn, onClosed: () => { panelKeyboard.rest(); panelKeyboard.handBack(); },
 });
 // Tells the main window's page (preload.js cue.captureProtected) that cue is kept out of captures.
 const CAPTURE_PROTECTED_ARG = '--cue-capture-protected';
@@ -337,9 +348,10 @@ function createWindow() {
     x: startX - SIDE_W,
     y: startY,
     enableLargerThanScreen: true,
-    // The window is shown inactive and never takes focus, so without this macOS spends the
-    // first click only activating it and a press on the drag handle does nothing.
+    // The panel has no focus while the person works in another app (src/panel-keyboard.js). Without
+    // this macOS would drop the first press on it, and a press on the drag handle does nothing.
     acceptFirstMouse: true,
+    ...panelWindowOptions(process.platform),
     frame: false,
     transparent: true,
     hasShadow: false,
@@ -408,7 +420,9 @@ function createWindow() {
 
   win.webContents.on('context-menu', (_e, params) => {
     const items = contextMenuFor(params);
-    if (items.length && win && !win.isDestroyed()) Menu.buildFromTemplate(items).popup({ window: win });
+    if (!items.length || !win || win.isDestroyed()) return;
+    panelKeyboard.take(); // Cut, Copy and Paste act on the window that has the keyboard
+    Menu.buildFromTemplate(items).popup({ window: win });
   });
   win.webContents.on('did-finish-load', () => {
     win.showInactive();
@@ -440,6 +454,7 @@ function createWindow() {
       });
     }
   });
+  win.webContents.once('did-finish-load', () => panelKeyboard.handBack());
   win.webContents.on('render-process-gone', (_e, d) => {
     console.log('[cue] renderer gone', JSON.stringify(d));
     recordEvent({ level: 'fatal', event: 'renderer_gone', code: d && d.reason, msg: 'renderer process ended: ' + JSON.stringify(d), frame: 'BrowserWindow' });
@@ -1759,11 +1774,11 @@ ipcMain.handle('whisper:model-import', async (_event, modelId) => {
   if (activeWhisperModelId === modelId) {
     throw new Error('Stop listening before replacing the active model.');
   }
-  const selection = await dialog.showOpenDialog(win, {
+  const selection = await panelKeyboard.duringDialog(() => dialog.showOpenDialog(win, {
     title: `Import ggml-${modelId}.bin`,
     properties: ['openFile'],
     filters: [{ name: 'whisper.cpp model', extensions: ['bin'] }]
-  });
+  }));
   if (selection.canceled || !selection.filePaths[0]) return { cancelled: true };
   const result = await whisperModelManager.importModel(modelId, selection.filePaths[0]);
   send('whisper:models-changed', { modelId });
@@ -1887,14 +1902,21 @@ function stopWindowDrag() {
 }
 // Only the system settings panes. Windows: Settings opened behind the always-on-top overlay, so cue's guide
 // covered the switch it asked for (blind test r2 #19). cue steps back (not on top) until the person clicks it.
+let steppedBack = false;
 ipcMain.on('open-pane', (e, url) => {
   if (typeof url !== 'string' || !/^(ms-settings:|x-apple\.systempreferences:)/.test(url)) return;
   const from = BrowserWindow.fromWebContents(e.sender);
   if (isWindows && from && from === win && !win.isDestroyed()) {
+    steppedBack = true;
     win.setAlwaysOnTop(false);
-    win.once('focus', () => { if (win && !win.isDestroyed()) win.setAlwaysOnTop(true, 'screen-saver', 1); });
   }
   shell.openExternal(url).catch(() => {});
+});
+// Every press on the panel. `wantsKeyboard`: into a text box, or the end of a text selection.
+ipcMain.on('panel:press', (_e, wantsKeyboard) => {
+  if (!win || win.isDestroyed()) return;
+  if (steppedBack) { steppedBack = false; win.setAlwaysOnTop(true, 'screen-saver', 1); }
+  if (wantsKeyboard) panelKeyboard.take();
 });
 ipcMain.on('app:quit', () => app.quit());
 ipcMain.on('log', (_e, msg) => console.log('[renderer]', msg));
@@ -1903,10 +1925,10 @@ ipcMain.on('log', (_e, msg) => console.log('[renderer]', msg));
 // The parsed text is RETURNED to the renderer, which drops it into the existing
 // #resume-text / #job-description textareas so settings keep a single source of truth.
 async function pickAndParseDocument() {
-  const res = await dialog.showOpenDialog(win, {
+  const res = await panelKeyboard.duringDialog(() => dialog.showOpenDialog(win, {
     properties: ['openFile'],
     filters: [{ name: 'Resume / Job description', extensions: ['pdf', 'docx'] }]
-  });
+  }));
   if (res.canceled || !res.filePaths.length) return null;
   const filePath = res.filePaths[0];
   const text = await parseDocumentFile(filePath);

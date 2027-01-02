@@ -56,11 +56,11 @@ function openReportWindow() {
   w.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   w.webContents.on('will-navigate', (e) => e.preventDefault());
   w.once('ready-to-show', () => { if (!w.isDestroyed()) { w.show(); w.focus(); } });
-  w.on('closed', () => { if (reportWin === w) reportWin = null; });
+  w.on('closed', () => { if (reportWin === w) reportWin = null; given.onClosed?.(); });
   w.loadFile(path.join(__dirname, '..', 'renderer', 'report.html'), { query: { page: pages, error: errors, ...(hidden ? { hidden: '1' } : {}) } });
 }
 
-/** { slug, key, origin, mainWindow(), protect() }: `protect` is main.js captureProtectionOn. Call it before `ready`. */
+/** { slug, key, origin, mainWindow(), protect(), onClosed() }: `protect` is main.js captureProtectionOn. Call it before `ready`. */
 function setupCueReport(options) {
   given = options;
   // The taskbar menu (Windows) and the menu of the app's icon (Linux) start cue again with this word. The running

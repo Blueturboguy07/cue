@@ -2308,6 +2308,14 @@
   cue.on('cursor:point', (p) => { if (p && ignoring) pointerAt(p.x, p.y); });
   setIgnore(true); // start fully click-through; hovering the panel re-enables it
 
+  // ---- keyboard: a press on cue leaves it with the app below; a press into a text box gives it to cue
+  // (src/panel-keyboard.js). Text that the person selects in an answer does too: Copy by keyboard works then. ----
+  const TEXT_BOX = '#input-area, textarea, input:not([type="range"]):not([type="checkbox"])';
+  let selecting = false; // this press changed the selection: an older one that still shows does not count
+  document.addEventListener('mousedown', (e) => { selecting = false; cue.panelPressed(!!e.target.closest(TEXT_BOX)); }, true);
+  document.addEventListener('selectionchange', () => { selecting = true; });
+  document.addEventListener('mouseup', () => { if (selecting && !window.getSelection().isCollapsed) cue.panelPressed(true); });
+
   // Linux: the window is shaped to cue's own UI (main.js window:shape), so the screen behind gets every click
   // outside it. The shape follows the UI: panels that open or close, the sidebar, the setup and settings sheets.
   if (cue.platform === 'linux') {

@@ -25,6 +25,7 @@ contextBridge.exposeInMainWorld('cue', {
   micPcm: (arrayBuffer) => ipcRenderer.send('mic:pcm', arrayBuffer),
   systemPcm: (arrayBuffer) => ipcRenderer.send('system:pcm', arrayBuffer),
   setIgnoreMouse: (v) => ipcRenderer.send('mouse:ignore', v),
+  panelPressed: (wantsKeyboard) => ipcRenderer.send('panel:press', wantsKeyboard),
   setWindowShape: (rects) => ipcRenderer.send('window:shape', rects),
   copyText: (text) => ipcRenderer.send('clipboard:write', text),
   checkScreen: () => ipcRenderer.invoke('screen:check'),

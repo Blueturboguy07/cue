@@ -1,0 +1,81 @@
+// cue's panel is a helper over another app, like a system palette: a press on its buttons, sliders or drag
+// handle leaves the front and the keyboard with the app the person works in (report 92141876). cue gets the
+// keyboard when the person presses into a text box of cue, or selects text in it to copy. The next press into
+// the other app gives the keyboard back. This uses only the window options of the system: cue reads no keys of
+// other apps and changes nothing in them, and an app that loses the keyboard to cue's text box is told so.
+//
+//   macOS: a non-activating panel. It can be the key window only while it has, or asks for, the keyboard.
+//   Windows: a window that a press does not activate (WS_EX_NOACTIVATE), again until cue asks for the keyboard.
+//   Linux: no change. What a press does there is the choice of the window manager.
+const ON_TOP = ['screen-saver', 1]; // the level of cue's panel (main.js createWindow)
+const SETTLE_MS = 50; // after a blur: the time in which another window of cue can get the focus
+
+/** The BrowserWindow options that make the panel leave the focus where it is. */
+function panelWindowOptions(platform) {
+  if (platform === 'darwin') return { type: 'panel', focusable: false };
+  if (platform === 'win32') return { focusable: false };
+  return {};
+}
+
+/**
+ * `getWindow()`: cue's panel. `cueHasFocus()`: any window of cue has the keyboard. `hideApp()`: app.hide.
+ * `screenReader()`: VoiceOver is on. It moves the keyboard with its own commands, so the panel must accept it.
+ */
+function createPanelKeyboard({ platform, getWindow, cueHasFocus, hideApp = () => {}, screenReader = () => false, later = setTimeout }) {
+  const managed = platform === 'darwin' || platform === 'win32';
+  let dialogs = 0;
+
+  function panel() {
+    const w = managed ? getWindow() : null;
+    return w && !w.isDestroyed() ? w : null;
+  }
+
+  function setFocusable(w, focusable) {
+    if (w.isFocusable() === focusable) return;
+    if (platform !== 'win32') { w.setFocusable(focusable); return; }
+    // Windows: Electron's setFocusable also activates the next window below this one and gives cue a taskbar
+    // button. Below the on-top windows, the next one is the app the person is in, so nothing moves.
+    const onTop = w.isAlwaysOnTop();
+    if (onTop) w.setAlwaysOnTop(false);
+    w.setFocusable(focusable);
+    w.setSkipTaskbar(true);
+    if (onTop) w.setAlwaysOnTop(true, ...ON_TOP);
+  }
+
+  /** The person wants to type or copy in the panel: give it the keyboard. */
+  function take() {
+    const w = panel();
+    if (!w || w.isFocused()) return;
+    setFocusable(w, true);
+    w.focus();
+  }
+
+  /** A window of cue lost the keyboard: when no other one has it, a press on the panel takes nothing again. */
+  function rest() {
+    if (!managed) return;
+    later(() => {
+      const w = panel();
+      if (w && !dialogs && !cueHasFocus()) setFocusable(w, platform === 'darwin' && !!screenReader());
+    }, SETTLE_MS);
+  }
+
+  /** A file box of the system over the panel: it belongs to a window with the keyboard, as in every app. */
+  async function duringDialog(open) {
+    dialogs += 1;
+    take();
+    try { return await open(); } finally { dialogs -= 1; rest(); }
+  }
+
+  /**
+   * macOS makes every app that a person starts the active one, and it stays so after its last normal window
+   * closes: nobody gets the typed letters then. Hand the front back. The panel itself stays on the screen
+   * (Electron's dock.hide marks it as a window that app.hide leaves alone).
+   */
+  function handBack() {
+    if (platform === 'darwin' && !cueHasFocus()) hideApp();
+  }
+
+  return { take, rest, duringDialog, handBack };
+}
+
+module.exports = { panelWindowOptions, createPanelKeyboard };
