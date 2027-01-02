@@ -1,57 +1,80 @@
 name: bugfix-lab
 
 on:
-  workflow_dispatch: {}
+  workflow_dispatch:
+    inputs:
+      only:
+        default: both
 
 permissions:
   contents: read
 
-# publik telemetry is off on build machines: a test run is not a user.
 env:
   DO_NOT_TRACK: "1"
 
 jobs:
-  observe:
-    name: cue-windows-meeting-audio-not-started
-    runs-on: windows-latest
+  mac:
+    if: inputs.only == 'both' || inputs.only == 'mac'
+    strategy:
+      max-parallel: 1
+      fail-fast: false
+      matrix: { os: [macos-15] }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
     steps:
-      - name: Check out Git repository
-        uses: actions/checkout@v4
-
-      - name: Install Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-
-      - name: Run the oracle script
-        id: oracle
-        shell: pwsh
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci
+      - name: Pack cue (after) and make the same app with the code of 0.2.38 (before)
         run: |
-          .\scripts\bugfix-lab\cue-windows-meeting-audio-not-started.ps1
-          $code = $LASTEXITCODE
-          "exit_code=$code" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
-          exit $code
-        continue-on-error: true
-
-      - name: Report the oracle's verdict
-        shell: pwsh
+          set -e
+          echo "127.0.0.1 publikhq.com www.publikhq.com" | sudo tee -a /etc/hosts
+          node scripts/build-mac-share.js || true
+          CSC_IDENTITY_AUTO_DISCOVERY=false npx electron-builder --mac dir --arm64
+          APP=$(find dist -maxdepth 2 -name cue.app | head -1); mkdir -p lab/after lab/before
+          R=Contents/Resources/app
+          cp scripts/bugfix-lab/keep-focus/lab-main.js "$APP/$R/"; sed -i '' 's/"main": "main.js"/"main": "lab-main.js"/' "$APP/$R/package.json"; grep '"main"' "$APP/$R/package.json"
+          cp -R "$APP" lab/after/cue.app; cp -R "$APP" lab/before/cue.app
+          git archive b5044a4 main.js preload.js renderer src | tar -x -C lab/before/cue.app/$R
+          for a in before after; do codesign --force --deep -s - lab/$a/cue.app; done
+          swiftc -O -o scripts/bugfix-lab/keep-focus/in scripts/bugfix-lab/keep-focus/in.swift
+          sw_vers; csrutil status
+          for db in "/Library/Application Support/com.apple.TCC/TCC.db" "$HOME/Library/Application Support/com.apple.TCC/TCC.db"; do for s in kTCCServiceScreenCapture kTCCServiceMicrophone; do
+            sudo sqlite3 "$db" "INSERT OR REPLACE INTO access (service,client,client_type,auth_value,auth_reason,auth_version,indirect_object_identifier,flags) VALUES('$s','com.cue.overlay',0,2,4,1,'UNUSED',0);" || true; done; done
+      - name: After
         run: |
-          Write-Host "Oracle exit code: ${{ steps.oracle.outputs.exit_code }}"
-
-      - name: Upload evidence
+          node scripts/bugfix-lab/keep-focus/check.mjs mac "$PWD/lab/before/cue.app" "$PWD/lab/after/cue.app" out || true
+      - run: ls ~/Library/Logs/DiagnosticReports | grep -i cue || echo "no crash report of cue"
+      - uses: actions/upload-artifact@v4
         if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: bugfix-lab-evidence
-          path: |
-            cdp-result.json
-            cue-screenshot.png
-            cue-main-process.log
-            cue-main-process.log.err
-          if-no-files-found: warn
+        with: { name: 'keep-focus-${{ matrix.os }}', path: out, retention-days: 3 }
 
-      - name: Fail the job when the oracle could not run
-        if: always() && steps.oracle.outputs.exit_code == '2'
-        shell: pwsh
-        run: exit 1
+  win:
+    if: inputs.only == 'both' || inputs.only == 'win'
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci
+      - name: Pack cue (after) and make the same app with the code of 0.2.38 (before)
+        shell: bash
+        run: |
+          set -e
+          echo "127.0.0.1 publikhq.com www.publikhq.com" >> /c/Windows/System32/drivers/etc/hosts
+          npx electron-builder --win --dir
+          mkdir -p lab; A=dist/win-unpacked; R=resources/app
+          cp scripts/bugfix-lab/keep-focus/lab-main.js $A/$R/; sed -i 's/"main": "main.js"/"main": "lab-main.js"/' $A/$R/package.json; grep '"main"' $A/$R/package.json
+          cp -R $A lab/after; cp -R $A lab/before
+          git archive b5044a4 main.js preload.js renderer src | tar -x -C lab/before/$R
+      - name: After
+        shell: bash
+        run: |
+          node scripts/bugfix-lab/keep-focus/check.mjs win "$(pwd -W)/lab/before/cue.exe" "$(pwd -W)/lab/after/cue.exe" out || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: keep-focus-win, path: out, retention-days: 3 }
