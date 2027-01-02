@@ -1954,6 +1954,7 @@
     $('#key-ollama').value = settings.apiKeys.ollama || '';
     $('#key-minimax').value = settings.apiKeys.minimax || '';
     $('#key-deepseek').value = settings.apiKeys.deepseek || '';
+    $('#key-atlascloud').value = settings.apiKeys.atlascloud || '';
     document.querySelectorAll('#minimax-region-seg button').forEach((b) => b.classList.toggle('on', b.dataset.region === (settings.minimaxRegion || 'global_en')));
     $('#key-azure').value = settings.apiKeys.azure || '';
     $('#azure-endpoint').value = settings.azureEndpoint || '';
@@ -2033,7 +2034,7 @@
 
   function statusText() {
     const k = settings.apiKeys;
-    const labels = { publik: 'publik', cerebras: 'Cerebras', openai: 'OpenAI', anthropic: 'Anthropic', gemini: 'Gemini', deepgram: 'Deepgram', custom: 'Custom', ollama: 'Ollama', groq: 'Groq', minimax: 'MiniMax', deepseek: 'DeepSeek', azure: 'Azure AI Foundry' };
+    const labels = { publik: 'publik', cerebras: 'Cerebras', openai: 'OpenAI', anthropic: 'Anthropic', gemini: 'Gemini', deepgram: 'Deepgram', custom: 'Custom', ollama: 'Ollama', groq: 'Groq', minimax: 'MiniMax', deepseek: 'DeepSeek', atlascloud: 'Atlas Cloud', azure: 'Azure AI Foundry' };
     const has = Object.keys(labels).filter((p) => k[p]).map((p) => labels[p]);
     const publikPart = settings.provider === 'publik' && publikState
       ? ` · ${publikState.footLabel}`
@@ -2234,6 +2235,7 @@
     settings.apiKeys.ollama = $('#key-ollama').value.trim();
     settings.apiKeys.minimax = $('#key-minimax').value.trim();
     settings.apiKeys.deepseek = $('#key-deepseek').value.trim();
+    settings.apiKeys.atlascloud = $('#key-atlascloud').value.trim();
     settings.apiKeys.azure = $('#key-azure').value.trim();
     settings.azureEndpoint = $('#azure-endpoint').value.trim();
     if (!settings.models[settings.provider]) settings.models[settings.provider] = {};
@@ -2253,7 +2255,7 @@
     // this visit can move the provider.
     const publikLive = settings.provider === 'publik' && !!(publikState && publikState.connected && !publikState.revoked);
     if (!publikLive && !settings.apiKeys[settings.provider]) {
-      const keyedProviders = ['cerebras', 'openai', 'anthropic', 'gemini', 'groq', 'minimax', 'deepseek', 'azure'];
+      const keyedProviders = ['cerebras', 'openai', 'anthropic', 'gemini', 'groq', 'minimax', 'deepseek', 'atlascloud', 'azure'];
       const justFilled = keyedProviders.find((p) => settings.apiKeys[p] && settings.apiKeys[p] !== (keysAtOpen[p] || ''));
       if (justFilled) settings.provider = justFilled;
     }
