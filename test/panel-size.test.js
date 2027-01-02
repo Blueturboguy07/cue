@@ -6,6 +6,7 @@ const assert = require('node:assert/strict');
 const path = require('node:path');
 const vm = require('node:vm');
 const { readSource, fnFrom } = require('./source-text');
+const { panelWindowOptions } = require('../src/panel-keyboard');
 
 const LAPTOP = { bounds: { x: 0, y: 0, width: 1470, height: 956 }, workArea: { x: 0, y: 33, width: 1470, height: 850 } };
 const SMALL = { bounds: { x: 0, y: 0, width: 960, height: 540 }, workArea: { x: 0, y: 0, width: 960, height: 492 } }; // 1920 x 1080 at 200 %
@@ -25,7 +26,7 @@ function start({ displays = [LAPTOP], settings = {}, drawn = 480, newMax = Infin
   class BrowserWindow {
     constructor(o) {
       this.b = { x: o.x, y: o.y, width: Math.min(o.width, h.newMax), height: o.height }; // Windows: a new window is no wider than the screen
-      this.webContents = { on: (n, f) => { if (n === 'did-finish-load') this.loaded = f; } };
+      this.webContents = { on: (n, f) => { if (n === 'did-finish-load') this.loaded = f; }, once: () => {} };
       h.win = this;
     }
     getBounds() { return { ...this.b }; }
@@ -43,6 +44,7 @@ function start({ displays = [LAPTOP], settings = {}, drawn = 480, newMax = Infin
       getCursorScreenPoint: () => ({ ...h.pointer }), on: (n, f) => { screenOn[n] = f; },
     },
     ipcMain: { on: (n, f) => { on[n] = f; } }, send: (c, d) => sent.push([c, d]),
+    panelWindowOptions, panelKeyboard: { take() {}, changed() {}, handBack() {} },
     isMac: true, isWindows: false, isLinux: false, WIN_IS_LOCAL_CONSOLE_SESSION: true, WIN_SUPPORTS_CONTENT_PROTECTION: true, WIN_BUILD: 0,
     CAPTURE_PROTECTED_ARG: 'x', captureProtectionOn: () => true, contextMenuFor: () => [], Menu: {}, resendUpdateMessages: () => {}, recordEvent: () => {}, restoredTurns: [], meetingMemory: null,
     setInterval: (f) => { h.ticks.set(++id, f); return id; }, clearInterval: (n) => h.ticks.delete(n),
