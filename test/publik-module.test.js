@@ -220,7 +220,7 @@ test('a plan link and a sign-in link open inside cue: the embedded page of GET /
   const main = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
   const open = main.slice(main.indexOf("ipcMain.on('publik:open'"), main.indexOf("ipcMain.handle('capture:toggle'"));
   assert.match(open, /insideUrlFor\(s\.apiKeys\.publik, target\)/);
-  assert.match(open, /openSignInView\(inside, \{ parent: win && !win\.isDestroyed\(\) \? win : null, modal: false \}\)/);
+  assert.match(open, /openSignInView\(inside, \{ parent: win && !win\.isDestroyed\(\) \? win : null, modal: false, hidden: captureProtectionOn\(\) \}\)/);
 });
 
 test('a signed-in person with no plan and no balance sees no screen: the choice publik is stored', async () => {

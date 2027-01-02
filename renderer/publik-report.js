@@ -164,10 +164,15 @@ dialog.step { overflow-y: auto; text-align: center; text-wrap: balance; font-siz
   }
   /** 0 (black) to 255 (white), or null when the color is transparent. */
   function light(color) {
-    probe ??= el('canvas', { width: 1, height: 1 }).getContext('2d', { willReadFrequently: true })
-    probe.clearRect(0, 0, 1, 1); probe.fillStyle = color; probe.fillRect(0, 0, 1, 1)
-    const [r, g, b, a] = probe.getImageData(0, 0, 1, 1).data
-    return a < 128 ? null : r * .3 + g * .59 + b * .11
+    // Nearly every color comes as rgb(). Only another form needs the canvas, and that can fail: a busy iPhone has no drawing process for it.
+    const plain = /^rgba?\(([\d.]+), ([\d.]+), ([\d.]+)(?:, ([\d.]+))?\)$/.exec(color)
+    let [, r, g, b, a = 1] = plain ?? []
+    if (!plain) try {
+      probe ??= el('canvas', { width: 1, height: 1 }).getContext('2d', { willReadFrequently: true })
+      probe.clearRect(0, 0, 1, 1); probe.fillStyle = color; probe.fillRect(0, 0, 1, 1);
+      [r, g, b, a] = probe.getImageData(0, 0, 1, 1).data; a /= 255
+    } catch { probe = null; return null }
+    return a < .5 ? null : r * .3 + g * .59 + b * .11
   }
   /** The app's own colors, or a light or dark set that fits what lies under the point (x, y). */
   function paint(host, x, y) {
@@ -283,7 +288,7 @@ dialog.step { overflow-y: auto; text-align: center; text-wrap: balance; font-siz
     if (hush && e.repeat) e.preventDefault()
     if (hush && (e.repeat || e.target !== card.host)) e.stopImmediatePropagation()
   }, true)
-  globalThis.addEventListener?.('focus', () => { if (card) card.since = Date.now() }) // the click that brings the window back is not for the step
+  globalThis.addEventListener?.('focus', () => { if (card) card.since = Date.now() }) // the click beside the card that brings the window back is not for the step
   /** The texts of the step, for an app that draws it in its own first pages. */
   function stepWords(place) {
     const w = words()
@@ -305,9 +310,9 @@ dialog.step { overflow-y: auto; text-align: center; text-wrap: balance; font-siz
   /** Another dialog that the person sees, a video or a game. */
   const covered = () => Boolean(document.fullscreenElement || document.pointerLockElement) || [...document.querySelectorAll('dialog[open], [role=dialog]:not([aria-modal=false]), [role=alertdialog], [aria-modal=true]')].some(visible)
   function showCard(place) {
-    // A person who writes or taps in the app when the step comes did not see it yet: the first 0.6 seconds close nothing. A click with no detail comes from a screen reader or a key.
+    // A person who writes or taps in the app when the step comes did not see it yet: the first 0.6 seconds close nothing. A click with no detail comes from a screen reader or a key. A click on a button counts from the moment when the card came: a panel beside another app gets the focus from that same click.
     const early = () => Date.now() - card.since < 600
-    const w = stepWords(place), button = (text, press) => el('button', { type: 'button', textContent: text, onclick: e => { if (!e.detail || !early()) press() } })
+    const w = stepWords(place), button = (text, press) => el('button', { type: 'button', textContent: text, onclick: e => { if (!e.detail || Date.now() - card.shown > 600) press() } })
     const send = button(w.send, () => { stepSeen(); openReport() }), ok = button(w.ok, () => { stepSeen() })
     const dialog = el('dialog', { className: 'step', aria: { labelledby: 'title', describedby: 'text' } }, el('main', null, el('span', { className: 'bug' }, icon(BUG, 32)), el('h2', { id: 'title', textContent: w.title }),
       el('div', { id: 'text' }, el('p', { textContent: w.text }), el('strong', { textContent: w.reply }))), el('footer', null, send, ok)), host = makeHost(dialog)
@@ -322,7 +327,7 @@ dialog.step { overflow-y: auto; text-align: center; text-wrap: balance; font-siz
     dialog.addEventListener('pointerdown', e => { down = outside(e) })
     dialog.addEventListener('click', e => { if (down && outside(e) && !early()) stepSeen() })
     host.setAttribute('step', ''); paint(host, innerWidth / 2, innerHeight / 2)
-    card = { host, dialog, since: Date.now() }
+    card = { host, dialog, since: Date.now(), shown: Date.now() }
     document.body.append(host); dialog.showModal(); ok.focus({ preventScroll: true })
   }
   /** Shows the step when the main page was quiet for a second: no dialog, no key, no click, and `ready` says yes. Returns a function that stops it. */

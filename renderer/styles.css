@@ -33,6 +33,9 @@
 
 * { box-sizing: border-box; }
 
+/* Every part of cue is dark: no white scrollbar (Windows, Linux, and a Mac with a mouse). Each part inherits the color. */
+:root { scrollbar-color: rgba(255,255,255,0.28) transparent; }
+
 html, body {
   margin: 0;
   height: 100%;

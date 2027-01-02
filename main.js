@@ -1742,7 +1742,7 @@ function openPublikLink(url) {
   if (!target) { recordEvent({ level: 'warn', event: 'publik_open_dropped', msg: '', frame: 'publik:open', context: {} }); return Promise.resolve(); }
   return publikModule.insideUrlFor(s.apiKeys.publik, target).then((inside) => {
     if (!inside) return shell.openExternal(target).catch(() => {});
-    const { result } = openSignInView(inside, { parent: win && !win.isDestroyed() ? win : null, modal: false });
+    const { result } = openSignInView(inside, { parent: win && !win.isDestroyed() ? win : null, modal: false, hidden: captureProtectionOn() });
     return result.then(() => publikRefreshWallet()).catch(() => {});
   }).catch(() => { shell.openExternal(target).catch(() => {}); });
 }
@@ -1791,7 +1791,7 @@ async function offerPlanNow({ restoreStatus = null } = {}) {
     // The line stays while the page is open, and the page opens where it leaves the line in view.
     send('status', { message: publik.planOfferText(store.getSettings().publik), persist: true });
     const bounds = await planViewBounds();
-    const { result } = openSignInView(inside, { parent: win && !win.isDestroyed() ? win : null, modal: false, bounds });
+    const { result } = openSignInView(inside, { parent: win && !win.isDestroyed() ? win : null, modal: false, bounds, hidden: captureProtectionOn() });
     await result.catch(() => {});
     publikRefreshWallet().catch(() => {});
     if (restoreStatus) send('status', restoreStatus);
@@ -2270,6 +2270,8 @@ function launchApp() {
   appLaunched = true;
 
   if (isMac && app.dock) app.dock.hide();
+  // macOS: a second start makes the cue that runs the active app. Its panel is on the screen already.
+  app.on('activate', panelKeyboard.startedAgain);
 
   // Before the app-link snapshot and before the window exists, so a first run
   // with the choice 'publik' from the gate boots with provider 'publik'.
