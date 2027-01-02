@@ -200,3 +200,22 @@ test('each step and each choice stands on its own line', () => {
     '<p><strong>C</strong></p><p class="md-step">1. One still one</p><p class="md-step">2. Two</p><p class="md-step">A) Red</p><p class="md-step">B. Blue</p>');
   assert.equal(render('In 2. place\nA plan. 3 items'), '<p>In 2. place A plan. 3 items</p>');
 });
+
+test('a note about the microphone or the meeting audio goes away with the switch to screen mode; others stay', () => {
+  const renderer = readSource('renderer/renderer.js');
+  const after = (mode, text) => {
+    const shown = { 'cue-status': true, 'mic-perm-banner': true };
+    vm.runInNewContext(`let screenMode = false; ${renderer.slice(renderer.indexOf('  // A note of the session that ended'), renderer.indexOf('  // The answer is main\'s: a running session asks first'))}; applyMode(${JSON.stringify(mode)})`, {
+      document: { getElementById: (id) => ({ textContent: text, classList: { remove: () => { shown[id] = false; } } }), querySelectorAll: () => [], documentElement: { classList: { toggle() {} } } },
+      settings: {}, inputFromSTT: false, hardClearSTTFill() {}, removeFollowUps() {}, paintPlaceholder() {}, showExample() {}, messages: { querySelector: () => null },
+    });
+    return shown;
+  };
+  // Every note of startMic and startSystemAudio, so that a new one is not forgotten.
+  const capture = renderer.slice(renderer.indexOf('async function startMic('), renderer.indexOf('// Meeting audio on or off.'));
+  const notes = [...capture.matchAll(/showStatus\(([\s\S]*?)\);\n/g)].map((m) => m[1]);
+  assert.ok(notes.length >= 10, `${notes.length} notes`);
+  for (const note of notes) assert.equal(after('screen', note)['cue-status'], false, note);
+  assert.deepEqual(after('screen', 'Meeting notes saved (4 turns).'), { 'cue-status': true, 'mic-perm-banner': false });
+  assert.deepEqual(after('meeting', 'Meeting audio is off: cue hears only your microphone'), { 'cue-status': true, 'mic-perm-banner': true });
+});

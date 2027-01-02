@@ -2298,6 +2298,12 @@
       ? `Ask, or press ${keys(['⏎'])} for the answer`
       : `Ask about your screen or conversation, or ${keys([ctrlKeys ? 'Ctrl' : '⌘', '⇧', '⏎'])} for Smart assist`;
   }
+  // A note of the session that ended ("cue hears only your microphone …") is not true in screen mode.
+  function hideListeningNotes() {
+    const note = document.getElementById('cue-status'), banner = document.getElementById('mic-perm-banner');
+    if (note && /microphone|meeting audio|loopback/i.test(note.textContent)) note.classList.remove('show');
+    if (banner) banner.classList.remove('show');
+  }
   function applyMode(mode) {
     screenMode = mode === 'screen';
     document.documentElement.classList.toggle('screen-mode', screenMode);
@@ -2307,7 +2313,10 @@
       b.setAttribute('aria-pressed', on ? 'true' : 'false');
     });
     if (settings) settings.panelMode = mode;
-    if (screenMode && inputFromSTT) hardClearSTTFill(); // words from the call, never what the person typed
+    if (screenMode) {
+      if (inputFromSTT) hardClearSTTFill(); // words from the call, never what the person typed
+      hideListeningNotes();
+    }
     if (!screenMode) removeFollowUps();
     paintPlaceholder();
     if (messages.querySelector('.is-example')) showExample();
