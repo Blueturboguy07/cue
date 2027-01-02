@@ -2233,7 +2233,7 @@ async function requestPermissions() {
 
 function createPermissionsWindow() {
   const { workArea } = screen.getPrimaryDisplay();
-  const W = 500, H = 540;
+  const W = 500, H = 580;
   permWin = new BrowserWindow({
     width: W,
     height: H,

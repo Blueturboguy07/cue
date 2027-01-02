@@ -84,7 +84,7 @@ test('1: a build without publik keeps the four BYO steps', () => {
 
 function publikStepIn({ obDialog = false, state = {}, provider = 'publik' } = {}) {
   const src = rendererSrc.slice(rendererSrc.indexOf('  const WELCOME_SUB'), rendererSrc.indexOf('  // The first-run card (CONTRACT §12.1)'));
-  const ctx = vm.createContext({
+  const ctx = vm.createContext({ screenMode: false,
     publikState: { copy: pub.COPY, connected: false, revoked: false, ...state },
     settings: { provider }, obDialog, isLinux: false, window: { cuePublikCard: card },
     esc: (t) => String(t)

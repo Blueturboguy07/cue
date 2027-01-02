@@ -2694,7 +2694,7 @@
         ? `${esc(c.intro)}<br><br><strong>Cost.</strong> ${esc(c.cost)} <a id="ob-publik-pricing">Pricing page</a><br><br><strong>Where your prompts go.</strong> ${esc(c.dataPath)}` +
           `<span class="ob-fine">${esc(c.terms)} <a id="ob-publik-terms">publik API terms</a></span>`
         : `<div class="ob-lede">${esc(live() ? 'cue runs on your publik balance. This computer is signed in.' : window.cuePublikCard.COPY.lede)}</div>` +
-          `<div class="ob-sub">${esc(WELCOME_SUB)}</div>`),
+          `<div class="ob-sub">${esc(screenMode ? 'A private AI copilot over your screen. In screen mode it sees your screen and does not listen.' : WELCOME_SUB)}</div>`),
       after: () => (obDialog || live() ? ''
         : `<p><strong>Cost.</strong> ${esc(c.cost)} <a id="ob-publik-pricing">Pricing page</a></p><p><strong>Where your prompts go.</strong> ${esc(c.dataPath)}</p>` +
           `<p>${esc(c.terms)} <a id="ob-publik-terms">publik API terms</a></p>`),
