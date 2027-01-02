@@ -120,6 +120,22 @@ test('never smaller than 360 x 360, never past the screen', () => {
   assert.ok(h.panel().width > 1440 && h.panel().height > 750, 'as large as the screen');
 });
 
+test('a panel that stands half outside keeps an edge in view: no drag can push the rest of it out', () => {
+  const area = LAPTOP.workArea;
+  const seen = (p) => Math.min(p.right, area.x + area.width) - Math.max(p.left, area.x);
+  const left = start({ settings: { windowX: -500, windowY: 120 } });
+  left.drag('e', -left.panel().right, 0); // its right edge to the left edge of the screen
+  assert.equal(seen(left.panel()), 100);
+  const right = start({ settings: { windowX: 1300, windowY: 120 } });
+  right.drag('w', area.width - right.panel().left, 0);
+  assert.equal(seen(right.panel()), 100);
+  // Only 62 px were in view: a small drag does not make the panel jump.
+  const far = start({ settings: { windowX: -600, windowY: 120 } });
+  const before = far.panel();
+  far.drag('e', -5, 0);
+  assert.deepEqual(far.panel(), before);
+});
+
 test('cue remembers the size and the place for the next start', () => {
   const h = start();
   h.drag('se', -200, -60);

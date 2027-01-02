@@ -11,6 +11,7 @@ const PANEL_TOP = 66;   // from the window's top to the panel: the bar and the g
 const WINDOW_H = 600;   // the settings and the first steps need this height, also over a small panel
 const BELOW = 52;       // the short notice under the panel
 const EDGE = 8;         // the panel stays this far from the edge of the screen
+const IN_VIEW = 100;    // of a panel that the person pushed half outside, a drag at its edge leaves this much on the screen
 
 const NORMAL_W = 624;
 const SCREEN_NORMAL_W = 440; // screen mode: only the question box and the answer
@@ -90,9 +91,11 @@ function resize(edge, from, dx, dy, area) {
   const right = left + from.w;
   const out = { x: from.x, y: from.y, w: null, h: null };
   if (edge.includes('e')) {
-    out.w = Math.round(clamp(from.w + dx, MIN_W, area.x + area.width - EDGE - left));
+    const least = Math.max(MIN_W, Math.min(from.w, area.x + IN_VIEW - left));
+    out.w = Math.round(clamp(from.w + dx, least, area.x + area.width - EDGE - left));
   } else if (edge.includes('w')) {
-    out.w = Math.round(clamp(from.w - dx, MIN_W, Math.min(right - area.x - EDGE, area.width - 2 * EDGE)));
+    const least = Math.max(MIN_W, Math.min(from.w, right - (area.x + area.width - IN_VIEW)));
+    out.w = Math.round(clamp(from.w - dx, least, Math.min(right - area.x - EDGE, area.width - 2 * EDGE)));
     out.x = Math.round(right - out.w - COLUMN_PAD);
   }
   if (edge.includes('s')) {
