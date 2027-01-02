@@ -49,6 +49,18 @@ test('a text box takes the keyboard, and the next press into another app gives i
   }
 });
 
+test('macOS: cue is the active app while it has the keyboard, and its panel forgets the keyboard after it', () => {
+  const w = fakeWindow();
+  const macShare = () => ({ keepOtherAppActive: () => w.calls.push('keep'), forgetKeyboard: () => w.calls.push('forget'), voiceOverOn: () => 0 });
+  const k = keyboardFor('darwin', w, { macShare, activateApp: () => w.calls.push('active') });
+  k.settle(); // the pointer is on the panel: nothing to forget
+  k.take();
+  w.focused = false;
+  k.blurred();
+  k.settle();
+  assert.deepEqual(w.calls, ['keep', 'focusable true', 'active', 'focus', 'keep', 'focusable false', 'forget', 'keep']);
+});
+
 test('Windows: setFocusable activates the window below cue, so cue is not above the other on-top windows then', () => {
   const w = fakeWindow();
   keyboardFor('win32', w).take();
@@ -81,7 +93,7 @@ test('VoiceOver can move the keyboard into the panel, and macOS gets the front b
   assert.deepEqual(native, ['keep', 'unhide']);
   // Electron's window type "panel" alone: a press still made cue the active app (macOS 15).
   const source = readSource('native/mac-share/cue_share.m');
-  for (const name of ['keepOtherAppActive', 'unhideQuietly', 'voiceOverOn']) assert.ok(source.includes(`napi_create_function(env, "${name}"`), name);
+  for (const name of ['keepOtherAppActive', 'forgetKeyboard', 'unhideQuietly', 'voiceOverOn']) assert.ok(source.includes(`napi_create_function(env, "${name}"`), name);
 });
 
 test('the page says at each press if it is into a text box, and when the pointer is on the panel again', () => {

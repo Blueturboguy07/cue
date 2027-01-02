@@ -2,9 +2,10 @@
 // handle leaves the front and the keyboard with the app the person works in (report 92141876). cue gets the
 // keyboard when the person presses into a text box of cue, or selects text in it to copy. The next press into
 // the other app gives the keyboard back. This uses only the window options of the system: cue reads no keys of
-// other apps and changes nothing in them, and an app that loses the keyboard to cue's text box is told so.
+// other apps and changes nothing in them. While cue has the keyboard it is the active app, so the app that lost
+// the keyboard is told so, as by every other app.
 //
-//   macOS: a non-activating panel. It can be the key window only while it has, or asks for, the keyboard.
+//   macOS: a non-activating panel. It can be the key window only while it has the keyboard.
 //     Electron's window type "panel" is only a part of that; cue_share.node (native/mac-share) does the rest.
 //   Windows: a window that a press does not activate (WS_EX_NOACTIVATE), again until cue asks for the keyboard.
 //   Linux: no change. What a press does there is the choice of the window manager.
@@ -20,11 +21,12 @@ function panelWindowOptions(platform) {
 }
 
 /**
- * `getWindow()`: cue's panel. `cueHasFocus()`: any window of cue has the keyboard. `hideApp()`: app.hide.
+ * `getWindow()`: cue's panel. `cueHasFocus()`: any window of cue has the keyboard. macOS: `activateApp()` makes
+ * cue the active app, `hideApp()` is app.hide.
  * `macShare()`: cue_share.node, or null when it is missing (a press on the panel then makes cue the active app).
  * VoiceOver moves the keyboard with its own commands, so the panel accepts it all the time while VoiceOver runs.
  */
-function createPanelKeyboard({ platform, getWindow, cueHasFocus, hideApp = () => {}, macShare = () => null, later = setTimeout }) {
+function createPanelKeyboard({ platform, getWindow, cueHasFocus, activateApp = () => {}, hideApp = () => {}, macShare = () => null, later = setTimeout }) {
   const managed = platform === 'darwin' || platform === 'win32';
   let dialogs = 0;
 
@@ -51,6 +53,7 @@ function createPanelKeyboard({ platform, getWindow, cueHasFocus, hideApp = () =>
     const w = panel();
     if (!w || w.isFocused()) return;
     setFocusable(w, true);
+    if (platform === 'darwin') activateApp(); // a panel would take the keyboard and leave the other app the active one
     w.focus();
   }
 
@@ -60,7 +63,10 @@ function createPanelKeyboard({ platform, getWindow, cueHasFocus, hideApp = () =>
     if (!w) return;
     const share = platform === 'darwin' ? macShare() : null;
     share?.keepOtherAppActive?.();
-    if (!dialogs && !cueHasFocus()) setFocusable(w, !!share?.voiceOverOn?.());
+    if (dialogs || cueHasFocus()) return;
+    const hadKeyboard = w.isFocusable();
+    setFocusable(w, !!share?.voiceOverOn?.());
+    if (hadKeyboard && !w.isFocusable()) share?.forgetKeyboard?.();
   }
 
   /** A window of cue lost the keyboard. Windows waits until the pointer is on the panel again (main.js mouse:ignore). */

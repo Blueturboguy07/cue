@@ -14,7 +14,10 @@
 // keepOtherAppActive() tells the window server that a press on cue's panel does not make cue the active app, and
 // returns the number of panels (src/panel-keyboard.js). AppKit sets this mark for an NSPanel with the style
 // NSWindowStyleMaskNonactivatingPanel. Electron's window type "panel" has that style but is no NSPanel, so AppKit
-// leaves the mark out (measured on macOS 15 and 26 with Electron 33: a press made cue the active app).
+// leaves the mark out (measured on macOS 15 with Electron 33: a press made cue the active app).
+// forgetKeyboard() is for the moment after the panel lost the keyboard: AppKit remembers it as the last key window
+// and gives it the keyboard again at the next press on it, also when it may not become the key window. To take the
+// panel out of the window list for a moment makes AppKit forget that (measured on macOS 15).
 // unhideQuietly() ends the "hidden" state that app.hide() gives cue, and leaves the other app active.
 // voiceOverOn() is 1 while VoiceOver runs.
 // All must run on the main thread: Electron's main process runs JavaScript there.
@@ -101,6 +104,18 @@ static napi_value KeepOtherAppActive(napi_env env, napi_callback_info info) {
   return result;
 }
 
+static napi_value ForgetKeyboard(napi_env env, napi_callback_info info) {
+  (void)env;
+  (void)info;
+  for (NSWindow *window in [NSApp windows]) {
+    if (([window styleMask] & NSWindowStyleMaskNonactivatingPanel) == 0 || ![window isVisible] || [window isKeyWindow]) continue;
+    if ([[window childWindows] count] > 0) continue; // an open bug page would leave the screen with the panel
+    [window orderOut:nil];
+    [window orderFrontRegardless];
+  }
+  return NULL;
+}
+
 static napi_value VoiceOverOn(napi_env env, napi_callback_info info) {
   (void)info;
   napi_value result = NULL;
@@ -131,6 +146,10 @@ __attribute__((visibility("default"))) napi_value napi_register_module_v1(napi_e
   napi_value unhide = NULL;
   if (napi_create_function(env, "unhideQuietly", CUE_NAPI_AUTO_LENGTH, UnhideQuietly, NULL, &unhide) == 0) {
     napi_set_named_property(env, exports, "unhideQuietly", unhide);
+  }
+  napi_value forget = NULL;
+  if (napi_create_function(env, "forgetKeyboard", CUE_NAPI_AUTO_LENGTH, ForgetKeyboard, NULL, &forget) == 0) {
+    napi_set_named_property(env, exports, "forgetKeyboard", forget);
   }
   napi_value voiceOver = NULL;
   if (napi_create_function(env, "voiceOverOn", CUE_NAPI_AUTO_LENGTH, VoiceOverOn, NULL, &voiceOver) == 0) {

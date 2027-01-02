@@ -132,6 +132,7 @@ const panelKeyboard = createPanelKeyboard({
   platform: process.platform,
   getWindow: () => win,
   cueHasFocus: () => !!BrowserWindow.getFocusedWindow(),
+  activateApp: () => app.focus({ steal: true }),
   hideApp: () => app.hide(),
   macShare: () => (macShareFile === undefined ? (macShareFile = loadMacShare()) : macShareFile),
 });
