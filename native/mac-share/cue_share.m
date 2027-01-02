@@ -17,7 +17,7 @@
 // leaves the mark out (measured on macOS 15 with Electron 33: a press made cue the active app).
 // forgetKeyboard() is for the moment after the panel lost the keyboard: AppKit remembers it as the last key window
 // and gives it the keyboard again at the next press on it, also when it may not become the key window. To take the
-// panel out of the window list for a moment makes AppKit forget that (measured on macOS 15).
+// panel out of the window list for a moment makes AppKit forget that (measured on macOS 15 and 26).
 // unhideQuietly() ends the "hidden" state that app.hide() gives cue, and leaves the other app active.
 // voiceOverOn() is 1 while VoiceOver runs.
 // All must run on the main thread: Electron's main process runs JavaScript there.
