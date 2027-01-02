@@ -105,3 +105,19 @@ test('the page says at each press if it is into a text box, and when the pointer
   // Copy and Paste of the right-click menu act on the window that has the keyboard.
   assert.match(fnFrom(main, 'function createWindow() {'), /panelKeyboard\.take\(\);[^\n]*\n\s+Menu\.buildFromTemplate\(items\)\.popup/);
 });
+
+test('a button that opens a key field gives it the keyboard: a key pasted at once must not go to the app below', () => {
+  const vm = require('node:vm');
+  const run = (name) => {
+    const calls = [];
+    const field = (id) => ({ focus: () => calls.push(`focus ${id}`), select() {}, click() {}, open: false });
+    const typeIn = renderer.match(/ {2}function typeIn\([^\n]*\n/);
+    vm.runInNewContext(`${typeIn ? typeIn[0] : ''}${fnFrom(renderer, `  function ${name}() {`)}; ${name}()`, {
+      cue: { panelPressed: (v) => calls.push(`keyboard ${v}`) }, $: (q) => field(q.slice(1)), openSettings() {}, settings: { provider: 'groq' },
+      document: { getElementById: field, querySelector: field },
+    });
+    return calls;
+  };
+  assert.deepEqual(run('fixOwnKey'), ['keyboard true', 'focus key-groq']);
+  assert.deepEqual(run('selectByoProvider'), ['keyboard true', 'focus key-openai']);
+});

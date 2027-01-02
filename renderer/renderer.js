@@ -1701,6 +1701,10 @@
     showStatus(p.lowStarter.message, publikActionButton(p.lowStarter.action));
   }
 
+  // A button that opens a field to type in: cue gets the keyboard with it, or a key that the person pastes at once
+  // goes to the app below (src/panel-keyboard.js).
+  function typeIn(field) { cue.panelPressed(true); field.focus(); }
+
   // "Fix my key": Settings with the own-key section open on the provider in
   // use and its key field selected, so a pasted key replaces the bad one.
   function fixOwnKey() {
@@ -1708,7 +1712,7 @@
     const section = $('#byo-section');
     if (section) section.open = true;
     const input = document.getElementById(`key-${settings.provider}`);
-    if (input) { input.focus(); if (input.select) input.select(); }
+    if (input) { typeIn(input); if (input.select) input.select(); }
     if (section && section.scrollIntoView) section.scrollIntoView({ block: 'nearest' });
   }
 
@@ -1719,7 +1723,7 @@
     if (section) section.open = true;
     const openaiBtn = document.querySelector('#provider-seg button[data-provider="openai"]');
     if (openaiBtn) openaiBtn.click();
-    $('#key-openai').focus();
+    typeIn($('#key-openai'));
     if (section && section.scrollIntoView) section.scrollIntoView({ block: 'nearest' });
   }
 
@@ -2283,7 +2287,7 @@
     } catch (error) {
       const message = error && error.message ? error.message : String(error);
       $('#s-status').textContent = message;
-      $('#base-url').focus();
+      typeIn($('#base-url'));
       return false;
     }
   }
