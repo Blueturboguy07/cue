@@ -132,6 +132,16 @@ test('defaults carry the publik model aliases and the settings file is written 0
   if (process.platform !== 'win32') assert.equal(fs.statSync(file).mode & 0o777, 0o600);
 });
 
+// Closing Settings saves the page's whole copy of the settings, and that copy is from the start of cue.
+test('closing Settings never puts an old place or size of the panel back', () => {
+  const { store, read } = loadStore({});
+  const pageCopy = store.redactForRenderer(store.getSettings());
+  store.setSettings({ windowX: 700, windowY: 90, windowScreen: '0,0,1470,956', panelW: 424, panelH: 500 }); // a drag
+  store.setSettings(store.stripRendererPatch({ ...pageCopy, smart: true }));
+  const { windowX, windowY, windowScreen, panelW, panelH, smart } = read();
+  assert.deepEqual([windowX, windowY, windowScreen, panelW, panelH, smart], [700, 90, '0,0,1470,956', 424, 500, true]);
+});
+
 test('opacity is persisted and clamped so the window cannot disappear', () => {
   const { store } = loadStore();
   assert.equal(store.getSettings().opacity, 1);

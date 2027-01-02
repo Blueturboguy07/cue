@@ -452,7 +452,7 @@ test('D8: right after linking with only the $0.05 starter: a neutral welcome and
 
 test('D9: the onboarding dialog never grows past the 600 px window', () => {
   const css = fs.readFileSync(path.join(root, 'renderer', 'styles.css'), 'utf8');
-  assert.match(css, /#onboard \{[^}]*max-height: calc\(100vh - 16px\); box-sizing: border-box; display: flex; flex-direction: column; \}/);
+  assert.match(css, /#onboard \{[^}]*max-height: calc\(var\(--sheet-height, 100vh\) - 16px\); box-sizing: border-box; display: flex; flex-direction: column; \}/);
   assert.match(css, /#onboard > \.ob-body \{ flex: 0 1 auto; min-height: 0; overflow-y: auto; \}/);
 });
 

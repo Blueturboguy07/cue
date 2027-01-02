@@ -1,8 +1,10 @@
 /* cue — glassmorphism overlay. Tokens reconstructed from the Cluely screenshot. */
 
 :root {
-  --main-w: 700px;                       /* matches MAIN_W in main.js */
-  --side-w: 300px;                       /* matches SIDE_W in main.js */
+  /* The numbers of src/panel-size.js. main.js makes the window as wide as the panel needs, and the panel takes its
+     width from the window: so both change in the same picture while a person drags an edge. */
+  --side-w: 300px;
+  --main-w: calc(100vw - 2 * var(--side-w));
   --bg: #2b013d;
   --panel-bg: #3f3642;
   --accent: #3C83F5;
@@ -64,7 +66,7 @@ html.capture-protected, html.capture-protected *, html.capture-protected *::befo
   display: flex;
   flex-direction: column;
   align-items: center;
-  padding-top: 14px;
+  padding: 14px 0 8px;
   pointer-events: none;                  /* only the actual UI blocks; gaps pass through */
   opacity: var(--cue-opacity, 1);
 }
@@ -201,7 +203,8 @@ html.capture-protected, html.capture-protected *, html.capture-protected *::befo
 .mic-perm-actions button.dismiss:hover { background: rgba(255,255,255,0.10); color: var(--tx-2); }
 
 /* ============================ Panel ============================ */
-#panel-wrap { position: relative; margin-top: 12px; width: 624px; }
+#panel-wrap { position: relative; margin-top: 12px; width: calc(var(--main-w) - 76px); min-height: 0; display: flex; flex-direction: column; }
+html.own-height #panel-wrap { height: var(--panel-h); }
 button:focus { outline: none; }
 /* A visible ring for keyboard focus only (blind test r2 #46: Tab moved focus with no sign of where). */
 button:focus-visible { outline: 2px solid rgba(96,165,250,0.95); outline-offset: 2px; }
@@ -224,11 +227,39 @@ button:focus-visible { outline: 2px solid rgba(96,165,250,0.95); outline-offset:
 }
 /* The top padding leaves room for #stt-status (top 14px + line 12px): the first
    line of a scrolled answer never shows under the label (0.2.11 smoke test). */
-#panel { position: relative; z-index: 1; padding: 32px 22px 20px; animation: overlayIn 260ms cubic-bezier(0.22,1,0.36,1); }
+#panel { position: relative; z-index: 1; padding: 32px 22px 20px; min-height: 0; flex: 1 1 auto; display: flex; flex-direction: column; animation: overlayIn 260ms cubic-bezier(0.22,1,0.36,1); }
+/* ---- The edges that change the size ---- */
+/* A thin line on the edge under the pointer, and a quiet mark in the lower right corner. Both are drawn in the
+   panel, so a screen share without cue does not show them, and the pointer there stays the plain arrow. */
+.grip { position: absolute; z-index: 3; touch-action: none; }
+.grip-w, .grip-e { top: 24px; bottom: 24px; width: 14px; cursor: ew-resize; }
+.grip-s { left: 24px; right: 24px; bottom: -4px; height: 14px; cursor: ns-resize; }
+.grip-w { left: -4px; }
+.grip-e { right: -4px; }
+.grip-sw, .grip-se { bottom: -4px; width: 28px; height: 28px; }
+.grip-sw { left: -4px; cursor: nesw-resize; }
+.grip-se { right: -4px; cursor: nwse-resize; }
+.grip::after { content: ''; position: absolute; border: 0 solid rgba(255,255,255,0.75); opacity: 0; transition: opacity 120ms ease; }
+.grip:hover::after, .grip.on::after { opacity: 1; }
+.grip-w::after, .grip-e::after { top: 0; bottom: 0; border-left-width: 2px; }
+.grip-w::after { left: 4px; }
+.grip-e::after { right: 4px; }
+.grip-s::after { left: 0; right: 0; bottom: 4px; border-bottom-width: 2px; }
+.grip-sw::after, .grip-se::after { bottom: 4px; width: 24px; height: 24px; border-bottom-width: 2px; }
+.grip-sw::after { left: 4px; border-left-width: 2px; border-bottom-left-radius: var(--r-panel); }
+.grip-se::after { right: 4px; border-right-width: 2px; border-bottom-right-radius: var(--r-panel); }
+.grip-se::before { content: ''; position: absolute; right: 13px; bottom: 13px; width: 9px; height: 9px;
+  background: linear-gradient(135deg, transparent 49%, rgba(255,255,255,0.32) 49% 58%, transparent 58% 76%, rgba(255,255,255,0.32) 76% 85%, transparent 85%); }
+.grip-se:hover::before, .grip-se.on::before { opacity: 0; }
+
 #panel-wrap.collapsed { display: none; } /* hides the panel with its status label, live dot, sidebar and toast */
 
 /* ============================ Messages ============================ */
-#messages { display: flex; flex-direction: column; overflow-y: auto; max-height: 50vh; }
+/* The answer takes the room: up to half of the window, or all that is left in a panel with its own height.
+   Where a panel has less room than that (a small screen), the answer gives way, never the buttons. */
+#messages { display: flex; flex-direction: column; overflow-y: auto; max-height: 50vh; min-height: 0; }
+html.own-height #messages { flex: 1 1 0; max-height: none; min-height: 72px; }
+html.own-height #input { max-height: clamp(44px, calc(var(--panel-h) - 290px), 140px); } /* a long question never pushes Send out */
 .user-bubble {
   align-self: flex-end;
   max-width: 75%;
@@ -510,7 +541,7 @@ button:focus-visible { outline: 2px solid rgba(96,165,250,0.95); outline-offset:
   background: rgba(0,0,0,0.35); backdrop-filter: blur(4px);
 }
 #settings-scrim.hidden { display: none; }
-#settings { width: min(480px, 94vw); padding: 18px 20px 20px; max-height: 88vh; display: flex; flex-direction: column; }
+#settings { width: min(480px, 94vw); padding: 18px 20px 20px; max-height: calc(var(--sheet-height, 100vh) * 0.88); display: flex; flex-direction: column; }
 .s-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; flex-shrink: 0; }
 .s-foot { display: flex; justify-content: flex-end; margin-top: 12px; flex-shrink: 0; }
 .s-title { font-size: 17px; font-weight: 600; color: var(--tx-1); }
@@ -671,7 +702,7 @@ button:focus-visible { outline: 2px solid rgba(96,165,250,0.95); outline-offset:
 #onboard-scrim.hidden { display: none; }
 #onboard { width: min(470px, 93vw); padding: 22px 28px 16px; text-align: center; animation: overlayIn 240ms cubic-bezier(0.22,1,0.36,1);
   /* The window is 600 px tall: the dialog never grows past it; the text scrolls instead of the buttons being cut off. */
-  max-height: calc(100vh - 16px); box-sizing: border-box; display: flex; flex-direction: column; }
+  max-height: calc(var(--sheet-height, 100vh) - 16px); box-sizing: border-box; display: flex; flex-direction: column; }
 #onboard > * { flex-shrink: 0; }
 #onboard > .ob-body { flex: 0 1 auto; min-height: 0; overflow-y: auto; }
 #onboard > .ob-after { flex: 0 1 auto; min-height: 0; overflow-y: auto; }
@@ -718,12 +749,18 @@ button:focus-visible { outline: 2px solid rgba(96,165,250,0.95); outline-offset:
 #panel-columns {
   display: flex;
   gap: 0;
-  align-items: flex-start;
+  flex: 1 1 auto;
+  min-height: 0;
 }
 #panel-main {
   flex: 1;
   min-width: 0; /* allow shrink */
+  display: flex;
+  flex-direction: column;
+  overflow-y: auto; /* only when a notice or the sign-in card does not fit in a small panel */
+  margin: 0 -4px; padding: 0 4px; /* room for the focus ring, which the line above would cut */
 }
+#panel-main > :not(#messages) { flex-shrink: 0; }
 
 /* Transcript history sidebar — attached to the panel's right edge (left edge with .left,
    when the screen has no room on the right), same top and height.
@@ -760,6 +797,8 @@ button:focus-visible { outline: 2px solid rgba(96,165,250,0.95); outline-offset:
   right: calc(100% + 12px);
   transform: translateX(24px);
 }
+/* No room on either side of the panel (a wide panel, a small screen): on the panel's right half. */
+.transcript-sidebar.over { left: auto; right: 0; width: min(300px, 100%); z-index: 2; }
 .transcript-sidebar.ts-instant { transition: none; }
 .transcript-sidebar.open {
   opacity: 1;
@@ -959,7 +998,10 @@ button:focus-visible { outline: 2px solid rgba(96,165,250,0.95); outline-offset:
 #consent-scrim, #update-scrim { position: fixed; inset: 0; z-index: 40; display: grid; place-items: center; background: rgba(0,0,0,0.5); -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px); }
 /* Keep full-window overlays over the main column, not the sidebar strips. Declared after
    each overlay's `inset: 0` so it wins. */
-#settings-scrim, #onboard-scrim, #consent-scrim, #update-scrim { left: var(--side-w); right: auto; width: var(--main-w); }
+#settings-scrim, #onboard-scrim, #consent-scrim, #update-scrim {
+  left: var(--sheet-left, var(--side-w)); top: var(--sheet-top, 0); right: auto; bottom: auto;
+  width: var(--sheet-width, var(--main-w)); height: var(--sheet-height, 100vh); /* renderer.js placeSheets */
+}
 #consent-scrim.hidden, #update-scrim.hidden { display: none; }
 /* Update messages (publik-updater.cjs) use the same sheet as the access request. */
 #update-scrim { z-index: 41; }
@@ -986,9 +1028,32 @@ button:focus-visible { outline: 2px solid rgba(96,165,250,0.95); outline-offset:
 /* While a notice shows, the answer area gives up its room, so the panel bottom stays in the window
    (blind test r2 #40). */
 #panel-main:has(#cue-status.show) #messages { max-height: calc(50vh - 64px); }
+html.own-height #panel-main:has(#cue-status.show) #messages { max-height: none; min-height: 0; }
+html.own-height #panel-main > #cue-status { flex-shrink: 1; min-height: 52px; overflow-y: auto; }
 
 /* The hint that takes the place of a native tooltip while cue is hidden from screen shares (renderer/tips.js). */
 #cue-tip { position: fixed; z-index: 2147483647; pointer-events: none; max-width: 280px; padding: 4px 8px;
   border-radius: var(--r-keycap); background: rgba(24,24,27,0.96); border: 1px solid var(--bd-strong); color: #fff;
   font: 12px/1.35 var(--font); white-space: pre-line; box-shadow: 0 4px 14px rgba(0,0,0,0.35); }
 #cue-tip[hidden] { display: none; }
+
+/* ============================ A small panel ============================ */
+/* The window is 676 px wider than the panel, so these steps are: a panel under 600, under 480 and under 430 px. */
+@media (max-width: 1275px) {
+  .shortcut-hint, .sep { display: none; }
+  #placeholder { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+}
+@media (max-width: 1155px) {
+  .drag-label, .tb-hide-label, .tb-stop-label { display: none; } /* the buttons keep their names (aria-label) and hints */
+  .drag-pill { padding: 9px 7px; }
+  .tb-hide, .tb-stop { padding: 5px 7px; }
+  #action-row .ic { display: none; }
+  .act, .act-secondary { font-size: 13px; }
+  .act-primary { font-size: 13.5px; padding: 6px 10px; }
+  .ai-text { font-size: 16px; line-height: 1.55; }
+}
+@media (max-width: 1105px) {
+  /* Still there for a screen reader: only the picture shows. */
+  #history-btn > span:not(.ic) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  #history-btn { padding: 7px 10px; }
+}
