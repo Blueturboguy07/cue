@@ -76,6 +76,7 @@
               </div>
               <div id="composer-bottom">
                 <button id="smart-toggle" class="smart-pill"><span class="ic"></span><span>Smart</span></button>
+                <button id="hint-btn" class="smart-pill" title="A hint first, not the answer">Hint</button>
                 <button id="history-btn" class="history-btn" title="Show everything said this session"><span class="ic"></span><span>Transcription history</span></button>
                 <button id="more-btn" class="more-btn" title="Settings"></button>
                 <div class="spacer"></div>
@@ -86,6 +87,20 @@
 
         </div><!-- /panel-columns -->
       </div>
+
+      <!-- Meeting or screen mode: in the row of the transcription label above. -->
+      <div id="mode-switch" role="group" aria-label="Mode">
+        <button data-panel-mode="meeting" title="cue listens and helps in a meeting">Meeting</button>
+        <button data-panel-mode="screen" title="Only your screen. cue does not listen.">Screen</button>
+      </div>
+
+      <!-- The edges and the lower corners: a press and a drag change the size of the panel, a double press gives the
+           normal size back. Inside the panel, so the plain arrow stays while cue is hidden from screen shares. -->
+      <div class="grip grip-w" data-edge="w" title="Drag to change the size. Double-click for the normal size."></div>
+      <div class="grip grip-e" data-edge="e" title="Drag to change the size. Double-click for the normal size."></div>
+      <div class="grip grip-s" data-edge="s" title="Drag to change the size. Double-click for the normal size."></div>
+      <div class="grip grip-sw" data-edge="sw" title="Drag to change the size. Double-click for the normal size."></div>
+      <div class="grip grip-se" data-edge="se" title="Drag to change the size. Double-click for the normal size."></div>
 
       <!-- Transcript history sidebar — slides out from behind the panel's right edge -->
       <div id="transcript-sidebar" class="transcript-sidebar">
@@ -302,6 +317,15 @@
           <input type="range" id="s-opacity-slider" min="20" max="100" step="1" value="100" />
           <span id="s-opacity-value">100%</span>
         </div>
+        <label class="s-label">Mode</label>
+        <div class="s-seg" id="mode-seg">
+          <button data-panel-mode="meeting">Meeting</button>
+          <button data-panel-mode="screen">Screen</button>
+        </div>
+        <div class="s-note">Screen mode shows only the question box and the answer. cue sees your screen and does not listen.</div>
+        <label class="s-label">Panel size</label>
+        <div class="s-note">Drag an edge or a lower corner of the panel. cue remembers the size for each mode.</div>
+        <div class="whisper-actions"><button id="s-normal-size" class="s-action" disabled>Normal size</button></div>
       </div>
 
       <!-- Under every tab: cue has no menu bar (no Dock icon, a frameless window), so the

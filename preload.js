@@ -25,11 +25,16 @@ contextBridge.exposeInMainWorld('cue', {
   micPcm: (arrayBuffer) => ipcRenderer.send('mic:pcm', arrayBuffer),
   systemPcm: (arrayBuffer) => ipcRenderer.send('system:pcm', arrayBuffer),
   setIgnoreMouse: (v) => ipcRenderer.send('mouse:ignore', v),
+  panelPressed: (wantsKeyboard) => ipcRenderer.send('panel:press', wantsKeyboard),
   setWindowShape: (rects) => ipcRenderer.send('window:shape', rects),
   copyText: (text) => ipcRenderer.send('clipboard:write', text),
   checkScreen: () => ipcRenderer.invoke('screen:check'),
   windowDragStart: () => ipcRenderer.send('window:drag-start'),
   windowDragEnd: () => ipcRenderer.send('window:drag-end'),
+  panelResizeStart: (edge, height) => ipcRenderer.send('panel:resize-start', edge, height),
+  panelResizeEnd: () => ipcRenderer.send('panel:resize-end'),
+  panelNormalSize: () => ipcRenderer.send('panel:size-normal'),
+  panelModeSet: (mode) => ipcRenderer.invoke('mode:set', mode),
   clearTranscript: () => ipcRenderer.invoke('transcript:clear'),
   slidesList: () => ipcRenderer.invoke('slides:list'),
   slidesState: () => ipcRenderer.invoke('slides:state'),
@@ -57,7 +62,7 @@ contextBridge.exposeInMainWorld('cue', {
   permissionsRestart: () => ipcRenderer.send('permissions:restart'),
   log: (msg) => ipcRenderer.send('log', msg),
   on: (channel, cb) => {
-    const allowed = ['capture:state', 'llm:start', 'llm:thinking', 'llm:token', 'llm:restart', 'llm:done', 'llm:error', 'status', 'transcript', 'transcript:restore', 'stt:interim', 'stt:final', 'stt:status', 'vad:state', 'applink:consent-request', 'hide:toggle', 'panel:show', 'whisper:download-progress', 'whisper:models-changed', 'publik:state', 'slides:update', 'cursor:point', 'answers:restore', 'updates:message'];
+    const allowed = ['capture:state', 'llm:start', 'llm:thinking', 'llm:token', 'llm:restart', 'llm:done', 'llm:error', 'status', 'transcript', 'transcript:restore', 'stt:interim', 'stt:final', 'stt:status', 'vad:state', 'applink:consent-request', 'hide:toggle', 'panel:show', 'panel:size', 'whisper:download-progress', 'whisper:models-changed', 'publik:state', 'slides:update', 'cursor:point', 'answers:restore', 'updates:message'];
     if (!allowed.includes(channel)) return;
     ipcRenderer.on(channel, (_e, data) => cb(data));
   }

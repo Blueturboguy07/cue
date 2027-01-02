@@ -11,7 +11,7 @@ const { parseDocumentFile } = require('./src/resume');
 const { createLLM, normalizeProviderName, plainGoogleRefusal } = require('./src/llm');
 const { giveUpTimer } = require('./src/give-up');
 const { checkOwnKey } = require('./src/own-key-check');
-const { MODES } = require('./src/prompts');
+const { MODES, SCREEN_MODES } = require('./src/prompts');
 const { rms16 } = require('./src/wav');
 const { createStreamingSTT } = require('./src/stt-streaming');
 const { AdaptiveVAD, AudioRingBuffer } = require('./src/vad');
@@ -25,9 +25,11 @@ const publik = require('./src/publik-ui');
 const publikModule = require('./src/publik');
 const { electronGateUI, openSignInView, placeClearOf } = require('./src/publik-gate');
 const cueTray = require('./src/tray');
+const panelSize = require('./src/panel-size');
 const { offerMoveToApplications } = require('./src/move-to-applications');
 // "Report a Bug": the button in cue's bar, the tray menu, the taskbar menu (Windows) and the page's window.
 const report = require('./src/report');
+const { panelWindowOptions, createPanelKeyboard } = require('./src/panel-keyboard');
 // Every event also gives its codes (never its text) to a bug report.
 function recordEvent(event) { report.noteEvent(event); return appLink.recordEvent(event); }
 // Signed self-updates from publik's update feed (publik-updater.cjs, docs/updates.md).
@@ -125,9 +127,21 @@ const WIN_IS_LOCAL_CONSOLE_SESSION = !isWindows || process.env.SESSIONNAME === '
 function captureProtectionOn() {
   return !process.env.CUE_NO_PROTECT && WIN_IS_LOCAL_CONSOLE_SESSION && !isLinux && WIN_SUPPORTS_CONTENT_PROTECTION;
 }
+// Who has the keyboard: the app the person is in, or cue's panel (src/panel-keyboard.js says when).
+let macShareFile; // cue_share.node, loaded at the first use
+const panelKeyboard = createPanelKeyboard({
+  platform: process.platform,
+  getWindow: () => win,
+  cueHasFocus: () => !!BrowserWindow.getFocusedWindow(),
+  activateApp: () => app.focus({ steal: true }),
+  hideApp: () => app.hide(),
+  macShare: () => (macShareFile === undefined ? (macShareFile = loadMacShare()) : macShareFile),
+});
+app.on('browser-window-blur', panelKeyboard.blurred);
+app.on('accessibility-support-changed', panelKeyboard.changed);
 report.setupCueReport({
   slug: publikModule.APP_SLUG, key: () => publikModule.readCredential()?.key, origin: process.env.PUBLIK_ORIGIN,
-  mainWindow: () => win, protect: captureProtectionOn,
+  mainWindow: () => win, protect: captureProtectionOn, onClosed: () => { panelKeyboard.changed(); panelKeyboard.handBack(); },
 });
 // Tells the main window's page (preload.js cue.captureProtected) that cue is kept out of captures.
 const CAPTURE_PROTECTED_ARG = '--cue-capture-protected';
@@ -302,44 +316,87 @@ async function getWhisperOverview() {
 
 // -------- window --------
 // The window has a transparent, click-through strip on each side of the main column so
-// the history sidebar can slide out left or right. Must match --main-w/--side-w in
-// styles.css. Saved windowX is the main column's x, not the window's.
-const MAIN_W = 700, SIDE_W = 300;
+// the history sidebar can slide out left or right. The panel takes its width from the
+// window (styles.css); src/panel-size.js has the numbers that both must share. Saved
+// windowX is the main column's x, not the window's.
 const WINDOW_TITLE = 'cue';
+let panelWish = { w: null, h: null }; // what the person dragged; null = the normal size
+let panelNow = { w: panelSize.NORMAL_W, h: null }; // the wish on the screen of now
+let panelScreen = ''; // the screen that the panel is on (panelSize.screenKey)
+
+// 'meeting' (cue as it always was) or 'screen': only the question box and the answer, and cue does not listen.
+function panelMode() { return store.getSettings().panelMode === 'screen' ? 'screen' : 'meeting'; }
+
+function columnPlace() {
+  const [x, y] = win.getPosition();
+  return { x: x + panelSize.SIDE_W, y };
+}
 
 function saveWindowPosition() {
   if (!win || win.isDestroyed()) return;
-  const [x, y] = win.getPosition();
-  store.setSettings({ windowX: x + SIDE_W, windowY: y });
+  const { x, y } = columnPlace();
+  store.setSettings({ windowX: x, windowY: y, windowScreen: panelScreen });
+}
+
+// The height goes to the page as a number (null = as high as the answer); the width is the window's.
+function sendPanelSize() {
+  send('panel:size', { h: panelNow.h, normal: panelWish.w === null && panelWish.h === null, mode: panelMode() });
+}
+
+// The wish again on the screen where the panel is now: after a drag to another screen, and when a screen goes
+// away or changes its resolution or scale. A panel that fits stays where it is.
+function refitPanel({ screenChanged = false } = {}) {
+  if (!win || win.isDestroyed()) return;
+  const at = columnPlace();
+  const display = screen.getDisplayMatching(panelSize.panelRect(at, panelNow));
+  const size = panelSize.fit(panelWish, display.workArea, panelMode());
+  const same = size.w === panelNow.w && size.h === panelNow.h;
+  panelScreen = panelSize.screenKey(display);
+  panelNow = size;
+  const to = same && !screenChanged ? at : panelSize.place(at, size, display.workArea);
+  win.setBounds(panelSize.windowBounds(to, size, display.workArea));
+  sendPanelSize();
+}
+
+let screenChangeTimer = null;
+function watchScreens() {
+  const changed = () => {
+    clearTimeout(screenChangeTimer);
+    // The system moves windows itself first. Only a screen that is really another one counts: the Dock or the
+    // taskbar that comes and goes is no reason to move cue.
+    screenChangeTimer = setTimeout(() => {
+      if (!win || win.isDestroyed()) return;
+      const display = screen.getDisplayMatching(panelSize.panelRect(columnPlace(), panelNow));
+      if (panelSize.screenKey(display) !== panelScreen) refitPanel({ screenChanged: true });
+    }, 500);
+  };
+  screen.on('display-removed', changed);
+  screen.on('display-metrics-changed', changed);
 }
 
 function createWindow() {
-  const { workArea } = screen.getPrimaryDisplay();
-  const W = SIDE_W + MAIN_W + SIDE_W, H = 600;
-
   const savedSettings = store.getSettings();
-  let startX = Math.round(workArea.x + (workArea.width - MAIN_W) / 2);
-  let startY = workArea.y + 6;
-
-  if (savedSettings.windowX !== null && savedSettings.windowY !== null) {
-    const clampedX = Math.max(workArea.x - MAIN_W + 100, Math.min(savedSettings.windowX, workArea.x + workArea.width - 100));
-    // Keep the whole window on screen, not just a 40px sliver of it. The old
-    // `- 40` let a 600px-tall window sit at y=607 on a 960px display, pushing
-    // the composer and action row off the bottom edge with no way to reach them.
-    const clampedY = Math.max(workArea.y, Math.min(savedSettings.windowY, workArea.y + workArea.height - H));
-    startX = clampedX;
-    startY = clampedY;
-  }
+  panelWish = panelSize.readWish(savedSettings, panelMode());
+  const hasPlace = savedSettings.windowX !== null && savedSettings.windowY !== null;
+  const savedPlace = hasPlace ? { x: savedSettings.windowX, y: savedSettings.windowY } : null;
+  const wanted = panelSize.fit(panelWish, { width: Infinity, height: Infinity }, panelMode());
+  const display = savedPlace ? screen.getDisplayMatching(panelSize.panelRect(savedPlace, wanted)) : screen.getPrimaryDisplay();
+  const { workArea } = display;
+  panelNow = panelSize.fit(panelWish, workArea, panelMode());
+  panelScreen = panelSize.screenKey(display);
+  // A settings file from before 0.2.38 does not name the screen: its place counts when the panel is still on one.
+  const parked = savedSettings.windowScreen
+    ? savedSettings.windowScreen === panelScreen
+    : hasPlace && savedPlace.x < workArea.x + workArea.width && savedPlace.x + wanted.w > workArea.x;
+  const startAt = panelSize.place(savedPlace, panelNow, workArea, { parked });
 
   const winOptions = {
-    width: W,
-    height: H,
-    x: startX - SIDE_W,
-    y: startY,
+    ...panelSize.windowBounds(startAt, panelNow, workArea),
     enableLargerThanScreen: true,
-    // The window is shown inactive and never takes focus, so without this macOS spends the
-    // first click only activating it and a press on the drag handle does nothing.
+    // The panel has no focus while the person works in another app (src/panel-keyboard.js). Without
+    // this macOS would drop the first press on it, and a press on the drag handle does nothing.
     acceptFirstMouse: true,
+    ...panelWindowOptions(process.platform),
     frame: false,
     transparent: true,
     hasShadow: false,
@@ -365,6 +422,9 @@ function createWindow() {
   }
 
   win = new BrowserWindow(winOptions);
+  // Windows makes a new window no wider than the screen, and the panel takes its width from the window: with a
+  // scale of 150 % or a wide panel it came out too narrow. The same bounds again are taken as they are.
+  win.setBounds(panelSize.windowBounds(startAt, panelNow, workArea));
   // An update message waiting for an answer is shown again in a new or reloaded page.
   win.webContents.on('did-finish-load', resendUpdateMessages);
 
@@ -408,9 +468,12 @@ function createWindow() {
 
   win.webContents.on('context-menu', (_e, params) => {
     const items = contextMenuFor(params);
-    if (items.length && win && !win.isDestroyed()) Menu.buildFromTemplate(items).popup({ window: win });
+    if (!items.length || !win || win.isDestroyed()) return;
+    panelKeyboard.take(); // Cut, Copy and Paste act on the window that has the keyboard
+    Menu.buildFromTemplate(items).popup({ window: win });
   });
   win.webContents.on('did-finish-load', () => {
+    sendPanelSize();
     win.showInactive();
     win.setTitle(WINDOW_TITLE);
     if (restoredTurns.length) {
@@ -440,6 +503,7 @@ function createWindow() {
       });
     }
   });
+  win.webContents.once('did-finish-load', () => { panelKeyboard.changed(); panelKeyboard.handBack(); });
   win.webContents.on('render-process-gone', (_e, d) => {
     console.log('[cue] renderer gone', JSON.stringify(d));
     recordEvent({ level: 'fatal', event: 'renderer_gone', code: d && d.reason, msg: 'renderer process ended: ' + JSON.stringify(d), frame: 'BrowserWindow' });
@@ -999,6 +1063,7 @@ function routeAudio(channel, pcmBuffer) {
 // and use cue's own Screen-Recording grant — no separate helper binary to authorize.
 async function setCapturing(active) {
   if (active === state.capturing) return state.capturing;
+  if (active && panelMode() === 'screen') { desiredCaptureState = false; return false; } // screen mode never listens
 
   if (active) {
     sttDisabled = false; // reset on re-enable
@@ -1138,10 +1203,16 @@ function resumedMessage(ageMin, turnCount, answerCount) {
 }
 
 // -------- feature runner --------
-async function runFeature(mode, userText) {
+// Screen mode: the question that "Hint", "Why not the others" and "Similar question" under its answer are about:
+// { picture, question, answer, last: { mode, text } }. In memory only, and only the newest one.
+let screenTurn = null;
+// followUp: one of the three buttons under an answer. It asks about the same picture, no new one.
+async function runFeature(mode, userText, { followUp = false } = {}) {
   if (state.busy) return;
-  const def = MODES[mode];
+  const screenMode = store.getSettings().panelMode === 'screen';
+  const def = screenMode ? SCREEN_MODES[mode] : MODES[mode];
   if (!def) return;
+  const turn = screenMode && followUp ? screenTurn : null;
   state.busy = true;
   let streamSettled = false; // drop stray tokens from a stream we've already abandoned
   try {
@@ -1150,7 +1221,7 @@ async function runFeature(mode, userText) {
     const userBubble = def.userBubble !== null
       ? def.userBubble
       : (mode === 'ask' ? userText : mode === 'answerThis' ? `"${(userText || '').slice(0, 60)}${userText && userText.length > 60 ? '…' : ''}"` : null);
-    const category = mode !== 'leetcode' ? detectCategory(transcript) : null;
+    const category = mode !== 'leetcode' && !screenMode ? detectCategory(transcript) : null;
     send('llm:start', { userBubble, small: !!def.small, category });
 
     if (!llm.ready) {
@@ -1181,8 +1252,10 @@ async function runFeature(mode, userText) {
       return;
     }
 
-    let imageDataUrl = null;
-    if (def.needsScreen) {
+    let imageDataUrl = turn ? turn.picture : null;
+    // Screen mode with no typed question: the question is in the picture, so there is no answer without it.
+    const onlyPicture = screenMode && !(turn ? turn.question : userText);
+    if (def.needsScreen && !turn) {
       try {
         imageDataUrl = await captureScreenshot();
         if (!imageDataUrl) throw new Error('No screen source was available.');
@@ -1194,6 +1267,7 @@ async function runFeature(mode, userText) {
           : process.platform === 'win32'
             ? 'Screen capture failed. Make sure cue is not blocked by Windows privacy or security software, then try again.'
             : 'Screen capture failed. Check your desktop capture permissions, then try again.';
+        if (onlyPicture) { send('llm:error', { message }); return; }
         send('status', { message });
       }
     }
@@ -1215,13 +1289,13 @@ async function runFeature(mode, userText) {
     }
 
     const settingsForPrompt = store.getSettings();
-    let contextBlock = buildInterviewContext(settingsForPrompt, mode, transcript);
+    let contextBlock = buildInterviewContext(settingsForPrompt, mode, screenMode ? [] : transcript);
     // Summaries of the last few meetings, so "what did we agree last time?"
     // has something to draw on. Never the current meeting, never leetcode.
-    const memoryBlock = mode !== 'leetcode' && meetingMemory ? meetingMemory.memoryBlock() : null;
+    const memoryBlock = mode !== 'leetcode' && !screenMode && meetingMemory ? meetingMemory.memoryBlock() : null;
     if (memoryBlock) contextBlock = contextBlock ? contextBlock + '\n\n' + memoryBlock : memoryBlock;
     const system = def.buildSystem ? def.buildSystem(contextBlock, settingsForPrompt.aiRules || '') : (def.system || '');
-    const built = def.build({ transcript, userText: userText || '' });
+    const built = def.build({ transcript, userText: userText || '', turn, last: screenMode && screenTurn ? screenTurn.last : null });
 
     // Watchdog: a provider that stalls mid-stream would otherwise hang the await forever,
     // leaving state.busy = true and wedging every later question until an app restart.
@@ -1258,7 +1332,7 @@ async function runFeature(mode, userText) {
           onRestart: () => { if (streamSettled) return; answerText = ''; send('llm:restart', {}); },
           // "Solve what's on screen" is nothing without the picture, and so is
           // Assist before anything was heard: an answer would be invented.
-          needsPicture: mode === 'leetcode' || (mode === 'assist' && transcript.length === 0),
+          needsPicture: onlyPicture || mode === 'leetcode' || (mode === 'assist' && transcript.length === 0),
           onPictureDropped: ({ message }) => send('status', { message }),
           signal: guard.signal,
           onResponse: settings.provider === publik.PUBLIK_PROVIDER ? (res) => publikNoteHeaders(res && res.headers) : undefined,
@@ -1272,9 +1346,14 @@ async function runFeature(mode, userText) {
       streamSettled = true;
       guard.clear();
     }
-    send('llm:done', {});
+    const followUps = screenMode && panelMode() === 'screen';
+    if (followUps) {
+      const asked = turn || { picture: imageDataUrl, question: userText || '', answer: '' };
+      screenTurn = def.followUp ? { ...asked, last: { mode, text: answerText } } : { ...asked, answer: answerText, last: null };
+    }
+    send('llm:done', { followUps });
     // Kept with the open meeting, so a reopen shows it again (blind test r2 #10).
-    if (meetingMemory) meetingMemory.onAnswer({ ts: Date.now(), mode, userBubble, category, small: !!def.small, text: answerText });
+    if (meetingMemory && !screenMode) meetingMemory.onAnswer({ ts: Date.now(), mode, userBubble, category, small: !!def.small, text: answerText });
     // The own key answered: it is not bad (any more).
     clearOwnKeyFailed(settings.provider);
     // Streams settle after their headers, so the charge is reconciled from
@@ -1721,8 +1800,10 @@ async function offerPlanNow({ restoreStatus = null } = {}) {
     planOfferOpen = false;
   }
 }
-ipcMain.handle('capture:toggle', () => {
-  const targetState = !desiredCaptureState;
+// A session that runs, or that starts now.
+function isListening() { return state.capturing || desiredCaptureState; }
+ipcMain.handle('capture:toggle', () => switchCapturing(!desiredCaptureState));
+function switchCapturing(targetState) {
   desiredCaptureState = targetState;
   if (!targetState && !state.capturing && localWhisperTranscriber) {
     localWhisperTranscriber.forceStop().catch(() => {});
@@ -1731,7 +1812,7 @@ ipcMain.handle('capture:toggle', () => {
     .catch(() => state.capturing)
     .then(() => setCapturing(targetState));
   return captureTransition;
-});
+}
 ipcMain.handle('capture:state', () => ({ active: state.capturing }));
 ipcMain.handle('whisper:models', () => getWhisperOverview());
 ipcMain.handle('whisper:model-download', async (_event, modelId) => {
@@ -1759,11 +1840,11 @@ ipcMain.handle('whisper:model-import', async (_event, modelId) => {
   if (activeWhisperModelId === modelId) {
     throw new Error('Stop listening before replacing the active model.');
   }
-  const selection = await dialog.showOpenDialog(win, {
+  const selection = await panelKeyboard.duringDialog(() => dialog.showOpenDialog(win, {
     title: `Import ggml-${modelId}.bin`,
     properties: ['openFile'],
     filters: [{ name: 'whisper.cpp model', extensions: ['bin'] }]
-  });
+  }));
   if (selection.canceled || !selection.filePaths[0]) return { cancelled: true };
   const result = await whisperModelManager.importModel(modelId, selection.filePaths[0]);
   send('whisper:models-changed', { modelId });
@@ -1793,7 +1874,7 @@ ipcMain.handle('slides:clear', () => {
   send('slides:update', { count: 0, last: null });
   return { ok: true };
 });
-ipcMain.on('ask', (_e, payload) => runFeature(payload.mode, payload.text));
+ipcMain.on('ask', (_e, payload) => runFeature(payload.mode, payload.text, { followUp: payload.followUp === true }));
 ipcMain.on('mic:pcm', (_e, arrayBuffer) => { if (state.capturing) routeAudio('you', arrayBuffer); });
 ipcMain.on('system:pcm', (_e, arrayBuffer) => { if (state.capturing) routeAudio('them', arrayBuffer); });
 // Click-through. The renderer says when the pointer is over a gap (ignore) or over cue's own UI (take clicks).
@@ -1809,6 +1890,7 @@ let cursorWatch = null;
 let lastCursorKey = '';
 ipcMain.on('mouse:ignore', (_e, v) => {
   if (!win || win.isDestroyed()) return;
+  if (!v) panelKeyboard.settle(); // the pointer is on the panel: a press can follow
   mouseIgnored = !!v && !isLinux;
   win.setIgnoreMouseEvents(mouseIgnored, { forward: true });
   if (mouseIgnored) startCursorWatch(); else stopCursorWatch();
@@ -1879,22 +1961,110 @@ ipcMain.on('window:drag-start', () => {
 ipcMain.on('window:drag-end', () => {
   if (!windowDrag) return;
   stopWindowDrag();
+  refitPanel();
   saveWindowPosition();
 });
 function stopWindowDrag() {
   clearInterval(windowDrag);
   windowDrag = null;
 }
+// A drag at an edge or a corner of the panel. Same way as the window drag: main follows the pointer until the
+// renderer says stop, because the window itself changes under it. `height` is the panel as it is drawn now.
+let panelDrag = null;
+ipcMain.on('panel:resize-start', (_e, edge, height) => {
+  if (!win || win.isDestroyed() || !panelSize.EDGES.includes(edge) || !Number.isFinite(height)) return;
+  stopPanelDrag();
+  const cursor = screen.getCursorScreenPoint();
+  const from = { ...columnPlace(), w: panelNow.w, h: height };
+  const { workArea } = screen.getDisplayMatching(panelSize.panelRect(from, panelNow));
+  let last = cursor;
+  panelDrag = setInterval(() => {
+    if (!win || win.isDestroyed()) { stopPanelDrag(); return; }
+    const p = screen.getCursorScreenPoint();
+    if (p.x === last.x && p.y === last.y) return; // a press with no move changes nothing (the double press)
+    last = p;
+    const to = panelSize.resize(edge, from, p.x - cursor.x, p.y - cursor.y, workArea);
+    panelWish = { w: to.w === null ? panelWish.w : to.w, h: to.h === null ? panelWish.h : to.h };
+    panelNow = { w: to.w === null ? panelNow.w : to.w, h: to.h === null ? panelNow.h : to.h };
+    win.setBounds(panelSize.windowBounds(to, panelNow, workArea));
+    sendPanelSize();
+  }, 16);
+});
+ipcMain.on('panel:resize-end', () => {
+  if (!panelDrag) return;
+  stopPanelDrag();
+  savePanelSize();
+});
+function stopPanelDrag() {
+  clearInterval(panelDrag);
+  panelDrag = null;
+}
+function savePanelSize() {
+  store.setSettings(panelSize.wishSettings(panelWish, panelMode()));
+  saveWindowPosition();
+}
+// Back to the normal size: a double press on an edge, or the button in Settings. The middle stays where it is.
+ipcMain.on('panel:size-normal', () => {
+  if (!win || win.isDestroyed()) return;
+  stopPanelDrag();
+  const at = columnPlace();
+  const { workArea } = screen.getDisplayMatching(panelSize.panelRect(at, panelNow));
+  const before = panelNow.w;
+  panelWish = { w: null, h: null };
+  panelNow = panelSize.fit(panelWish, workArea, panelMode());
+  const to = panelSize.place({ x: at.x + (before - panelNow.w) / 2, y: at.y }, panelNow, workArea);
+  win.setBounds(panelSize.windowBounds(to, panelNow, workArea));
+  sendPanelSize();
+  savePanelSize();
+});
+// Meeting or screen mode (report faf240dd): from the switch in the panel, Settings, the first steps or the
+// permission window. Screen mode never listens, so a running session ends first, and only when the person says so.
+let askingMode = false;
+ipcMain.handle('mode:set', async (_e, mode) => {
+  if (!panelSize.MODES.includes(mode) || mode === panelMode() || askingMode) return panelMode();
+  if (mode === 'screen' && isListening()) {
+    askingMode = true;
+    const answer = await showUpdateMessage({
+      message: 'End the session first?',
+      detail: 'Screen mode does not listen. What cue heard stays in the transcription history of meeting mode.',
+      buttons: ['End session', 'Keep the session'], defaultId: 0, cancelId: 1,
+    });
+    askingMode = false;
+    if (answer.response !== 0) return panelMode();
+    if (isListening()) switchCapturing(false).catch(() => {});
+  }
+  store.setSettings({ panelMode: mode });
+  screenTurn = null; // its picture goes too
+  panelWish = panelSize.readWish(store.getSettings(), mode);
+  if (!win || win.isDestroyed()) return mode; // the permission window comes before the panel
+  stopPanelDrag();
+  const at = columnPlace();
+  const { workArea } = screen.getDisplayMatching(panelSize.panelRect(at, panelNow));
+  const before = panelNow.w;
+  panelNow = panelSize.fit(panelWish, workArea, mode);
+  // The right edge stays where it is, so the switch stays under the pointer.
+  win.setBounds(panelSize.windowBounds(panelSize.place({ x: at.x + before - panelNow.w, y: at.y }, panelNow, workArea), panelNow, workArea));
+  sendPanelSize();
+  saveWindowPosition();
+  return mode;
+});
 // Only the system settings panes. Windows: Settings opened behind the always-on-top overlay, so cue's guide
 // covered the switch it asked for (blind test r2 #19). cue steps back (not on top) until the person clicks it.
+let steppedBack = false;
 ipcMain.on('open-pane', (e, url) => {
   if (typeof url !== 'string' || !/^(ms-settings:|x-apple\.systempreferences:)/.test(url)) return;
   const from = BrowserWindow.fromWebContents(e.sender);
   if (isWindows && from && from === win && !win.isDestroyed()) {
+    steppedBack = true;
     win.setAlwaysOnTop(false);
-    win.once('focus', () => { if (win && !win.isDestroyed()) win.setAlwaysOnTop(true, 'screen-saver', 1); });
   }
   shell.openExternal(url).catch(() => {});
+});
+// Every press on the panel. `wantsKeyboard`: into a text box, or the end of a text selection.
+ipcMain.on('panel:press', (_e, wantsKeyboard) => {
+  if (!win || win.isDestroyed()) return;
+  if (steppedBack) { steppedBack = false; win.setAlwaysOnTop(true, 'screen-saver', 1); }
+  if (wantsKeyboard) panelKeyboard.take();
 });
 ipcMain.on('app:quit', () => app.quit());
 ipcMain.on('log', (_e, msg) => console.log('[renderer]', msg));
@@ -1903,10 +2073,10 @@ ipcMain.on('log', (_e, msg) => console.log('[renderer]', msg));
 // The parsed text is RETURNED to the renderer, which drops it into the existing
 // #resume-text / #job-description textareas so settings keep a single source of truth.
 async function pickAndParseDocument() {
-  const res = await dialog.showOpenDialog(win, {
+  const res = await panelKeyboard.duringDialog(() => dialog.showOpenDialog(win, {
     properties: ['openFile'],
     filters: [{ name: 'Resume / Job description', extensions: ['pdf', 'docx'] }]
-  });
+  }));
   if (res.canceled || !res.filePaths.length) return null;
   const filePath = res.filePaths[0];
   const text = await parseDocumentFile(filePath);
@@ -1945,11 +2115,13 @@ ipcMain.handle('screen:check', async () => {
 });
 
 // -------- permissions IPC --------
-ipcMain.handle('permissions:check', (_event, quiet) => getPermissionStatus(quiet === true));
+// Screen mode does not use the microphone, so only the screen counts there.
+function permissionsDone(status) { return status.screen === 'granted' && (status.mic === 'granted' || panelMode() === 'screen'); }
+ipcMain.handle('permissions:check', async (_event, quiet) => ({ ...(await getPermissionStatus(quiet === true)), screenOnly: panelMode() === 'screen' }));
 ipcMain.handle('permissions:request', () => requestPermissions());
 ipcMain.on('permissions:continue', async () => {
   const status = await getPermissionStatus();
-  if (status.mic === 'granted' && status.screen === 'granted') {
+  if (permissionsDone(status)) {
     if (permWin) { permWin.close(); permWin = null; }
     launchApp();
   }
@@ -2040,7 +2212,7 @@ async function requestPermissions() {
   if (process.platform === 'darwin') {
     // Trigger the macOS microphone permission dialog (first-use only)
     const micStatus = systemPreferences.getMediaAccessStatus('microphone');
-    if (micStatus !== 'granted') {
+    if (micStatus !== 'granted' && panelMode() !== 'screen') {
       await systemPreferences.askForMediaAccess('microphone');
     }
 
@@ -2056,13 +2228,12 @@ async function requestPermissions() {
   // macOS-only) — mic access is governed entirely by the Settings toggle the user
   // flips themselves, which getPermissionStatus() below reads directly.
 
-  const status = await getPermissionStatus();
-  return status.mic === 'granted' && status.screen === 'granted';
+  return permissionsDone(await getPermissionStatus());
 }
 
 function createPermissionsWindow() {
   const { workArea } = screen.getPrimaryDisplay();
-  const W = 500, H = 540;
+  const W = 500, H = 580;
   permWin = new BrowserWindow({
     width: W,
     height: H,
@@ -2170,19 +2341,22 @@ function launchApp() {
       windowAlive: !!(win && !win.isDestroyed()),
       slides: slideStore.list(),
     }),
-    setCapturing,
+    setCapturing: switchCapturing, // as the button in the bar does: isListening() knows it while the session starts
+    screenMode: () => panelMode() === 'screen',
     getSlides: () => slideStore.list(),
     getSlidesConsent: (callerId) => store.getSlidesConsent(callerId),
     setSlidesConsent: (callerId, decision) => store.setSlidesConsent(callerId, decision),
     // Looked up rather than captured: the window is recreated on 'activate',
     // so a reference taken at startup goes stale.
     getWindow: () => win,
+    takeKeyboard: () => panelKeyboard.take(),
   });
 
   createWindow();
   registerShortcuts();
   startupChecks();
   createTrayOnce();
+  watchScreens();
   // cue was started with "Report a Bug" from its icon. An open permission window has the page itself.
   if (!permWin) report.openWaiting();
 }

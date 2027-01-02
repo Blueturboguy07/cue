@@ -86,9 +86,17 @@ const DEFAULTS = {
   // listening (scope "action") is NOT automatically trusted to read slide
   // captions too. Keyed by app-link caller id; value is 'granted' or 'denied'.
   applinkSlidesConsent: {},
-  // Window position
+  // Window position, and the screen it was saved on (src/panel-size.js screenKey)
   windowX: null,
   windowY: null,
+  windowScreen: '',
+  // 'meeting' or 'screen' (only the question box and the answer; cue does not listen). The last one used.
+  panelMode: 'meeting',
+  // Panel size from a drag at its edges, one for each mode; null = the normal size
+  panelW: null,
+  panelH: null,
+  screenPanelW: null,
+  screenPanelH: null,
   models: {
     cerebras: { fast: 'qwen-3.8-27b', smart: 'qwen-3.8-27b' },
     openai: { fast: 'gpt-4o-mini', smart: 'gpt-4o' },
@@ -130,7 +138,10 @@ function clampOpacity(value) {
   return Math.min(MAX_OPACITY, Math.max(MIN_OPACITY, Math.round(n * 100) / 100));
 }
 
-const RENDERER_READ_ONLY = ['publik'];
+// The window keys: the page saves its whole copy of the settings when Settings closes, and that copy is from the
+// start of cue. It put an old place (and would put an old size) over the one that main.js saved after a drag.
+// The mode goes through mode:set, which ends a running session first.
+const RENDERER_READ_ONLY = ['publik', 'windowX', 'windowY', 'windowScreen', 'panelW', 'panelH', 'panelMode', 'screenPanelW', 'screenPanelH'];
 
 let data = null;
 let lastError = null;

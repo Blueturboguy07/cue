@@ -181,7 +181,7 @@ test('4: the answer watchdog and the slide caption timer both cancel the request
   assert.match(caption, /const guard = giveUpTimer\(STREAM_INACTIVITY_MS, 'slide caption timed out'\);/);
   assert.match(caption, /signal: guard\.signal,/);
   assert.match(caption, /guard\.expired\s*\]\);/);
-  const run = mainSrc.slice(mainSrc.indexOf('async function runFeature(mode, userText) {'));
+  const run = mainSrc.slice(mainSrc.indexOf('async function runFeature(mode, userText, { followUp = false } = {}) {'));
   assert.match(run, /const guard = giveUpTimer\(STREAM_INACTIVITY_MS, 'the model stopped responding \(timed out\)\. Please try again\.'\);/);
   assert.match(run, /signal: guard\.signal,/);
   assert.match(run, /guard\.expired\s*\]\);/);

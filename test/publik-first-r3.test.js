@@ -84,7 +84,7 @@ test('1: a build without publik keeps the four BYO steps', () => {
 
 function publikStepIn({ obDialog = false, state = {}, provider = 'publik' } = {}) {
   const src = rendererSrc.slice(rendererSrc.indexOf('  const WELCOME_SUB'), rendererSrc.indexOf('  // The first-run card (CONTRACT §12.1)'));
-  const ctx = vm.createContext({
+  const ctx = vm.createContext({ screenMode: false,
     publikState: { copy: pub.COPY, connected: false, revoked: false, ...state },
     settings: { provider }, obDialog, isLinux: false, window: { cuePublikCard: card },
     esc: (t) => String(t)
@@ -125,7 +125,7 @@ test('1: renderOnboard paints the fine print under the buttons, the link style, 
   const render = fnFrom(rendererSrc, '  function renderOnboard() {');
   assert.match(render, /\$\('#ob-after'\)\.innerHTML = after;/);
   assert.match(render, /if \(b\.link\) el\.classList\.add\('ob-link'\);/);
-  assert.match(render, /\(noButtons \? \[\] : step\.buttons \|\| \[\]\)/);
+  assert.match(render, /\(noButtons \? \[\] : val\(step\.buttons \|\| \[\]\)\)/);
   assert.match(html, /<div class="ob-buttons" id="ob-buttons"><\/div>\s*<!--[^>]*-->\s*<div class="ob-after hidden" id="ob-after"><\/div>/);
   assert.match(css, /\.ob-buttons button\.ob-link \{[^}]*text-decoration: underline;/);
   // The fine print scrolls with the text, so the dialog still fits 600 px (D9).
@@ -174,7 +174,7 @@ test('2: the answer offers "Switch to publik" first and "Fix my key" second', ()
   assert.deepEqual(noPublik.action, { kind: 'fix-key', label: 'Fix my key' });
   assert.equal(noPublik.secondary, undefined);
   // main.js sends it, marks the key, and clears the mark after a good answer.
-  const run = fnFrom(mainSrc, 'async function runFeature(mode, userText) {');
+  const run = fnFrom(mainSrc, 'async function runFeature(mode, userText, { followUp = false } = {}) {');
   assert.match(run, /if \(e && e\.ownKeyFailed\) \{\n\s+markOwnKeyFailed\(e\.ownKeyFailed\.provider\);\n\s+send\('llm:error', publik\.ownKeyFailedMessage\(\{ providerName: e\.ownKeyFailed\.providerName, publikAvailable: publikBuild\.available \}\)\);/);
   assert.match(run, /clearOwnKeyFailed\(settings\.provider\);/);
   // The renderer paints both buttons; the second is quiet.
