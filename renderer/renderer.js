@@ -1014,10 +1014,12 @@
     const fitsRight = window.screenX + panel.right + needed <= areaRight;
     const fitsLeft = window.screenX + panel.left - needed >= areaLeft;
     const onLeft = !fitsRight && fitsLeft;
-    if (sidebar.classList.contains('left') === onLeft) return;
+    const over = !fitsRight && !fitsLeft; // a wide panel, or a small screen: on the panel itself
+    if (sidebar.classList.contains('left') === onLeft && sidebar.classList.contains('over') === over) return;
     // Switch sides without animating, so the open transition starts from the new side's tucked position.
     sidebar.classList.add('ts-instant');
     sidebar.classList.toggle('left', onLeft);
+    sidebar.classList.toggle('over', over);
     void sidebar.offsetWidth;
     sidebar.classList.remove('ts-instant');
   }
@@ -2327,6 +2329,7 @@
       if (key !== lastShape) { lastShape = key; cue.setWindowShape(rects); }
     };
     updateShape();
+    cue.on('panel:size', updateShape);
     setInterval(updateShape, 150);
     window.addEventListener('resize', updateShape);
   }
@@ -2361,7 +2364,62 @@
     draggingWindow = false;
     toolbar.classList.remove('dragging');
     cue.windowDragEnd();
+    placeSheets();
   });
+
+  // ---- panel size: a press and a drag at an edge or a lower corner (main.js panel:resize-start) ----
+  document.querySelectorAll('.grip').forEach((grip) => {
+    grip.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      grip.setPointerCapture(e.pointerId);
+      draggingWindow = true; // no click-through while the panel trails the pointer
+      setIgnore(false);
+      grip.classList.add('on');
+      cue.panelResizeStart(grip.dataset.edge, $('#panel').getBoundingClientRect().height);
+    });
+    grip.addEventListener('lostpointercapture', () => {
+      if (!grip.classList.contains('on')) return;
+      draggingWindow = false;
+      grip.classList.remove('on');
+      cue.panelResizeEnd();
+    });
+    grip.addEventListener('dblclick', () => cue.panelNormalSize());
+  });
+  $('#s-normal-size').addEventListener('click', () => cue.panelNormalSize());
+  // The width is the window's (styles.css --main-w); the height comes from main, null = as high as the answer.
+  cue.on('panel:size', ({ h, normal }) => {
+    const root = document.documentElement;
+    root.classList.toggle('own-height', h !== null);
+    root.classList.toggle('low-panel', h !== null && h < 460);
+    root.style.setProperty('--panel-h', `${h || 0}px`);
+    $('#s-normal-size').disabled = normal;
+    followPanel();
+  });
+  function followPanel() {
+    if (sidebarOpen) placeSidebar($('#transcript-sidebar'));
+    placeSheets();
+  }
+  window.addEventListener('resize', followPanel);
+
+  // The sheets (settings, first steps, access request, update message) keep their own width over a small panel and
+  // stay on the screen when the panel stands in a corner: the window goes past the screen there.
+  const SHEETS = '#settings-scrim, #onboard-scrim, #consent-scrim, #update-scrim';
+  const SHEET_W = 520, SHEET_H = 300; // the widest sheet with its gaps, and the least height that is of use
+  function placeSheets() {
+    const from = Math.max(0, screen.availLeft - window.screenX);
+    const to = Math.min(innerWidth, screen.availLeft + screen.availWidth - window.screenX);
+    const width = Math.max($('#app').offsetWidth, SHEET_W);
+    const left = Math.max(from, Math.min((innerWidth - width) / 2, to - width));
+    const top = Math.min(innerHeight - SHEET_H, Math.max(0, screen.availTop - window.screenY));
+    const height = Math.max(SHEET_H, Math.min(innerHeight, screen.availTop + screen.availHeight - window.screenY) - top);
+    for (const [name, v] of Object.entries({ left, top, width, height })) {
+      document.documentElement.style.setProperty(`--sheet-${name}`, `${Math.round(v)}px`);
+    }
+  }
+  const sheetWatch = new MutationObserver(placeSheets);
+  for (const el of document.querySelectorAll(SHEETS)) sheetWatch.observe(el, { attributes: true, attributeFilter: ['class'] });
+  placeSheets();
 
   // ---- assistant access request ------------------------------------------
   // Shown here rather than as a native dialog because cue hides its dock icon:

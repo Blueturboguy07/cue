@@ -25,6 +25,7 @@ const publik = require('./src/publik-ui');
 const publikModule = require('./src/publik');
 const { electronGateUI, openSignInView, placeClearOf } = require('./src/publik-gate');
 const cueTray = require('./src/tray');
+const panelSize = require('./src/panel-size');
 const { offerMoveToApplications } = require('./src/move-to-applications');
 // "Report a Bug": the button in cue's bar, the tray menu, the taskbar menu (Windows) and the page's window.
 const report = require('./src/report');
@@ -302,40 +303,79 @@ async function getWhisperOverview() {
 
 // -------- window --------
 // The window has a transparent, click-through strip on each side of the main column so
-// the history sidebar can slide out left or right. Must match --main-w/--side-w in
-// styles.css. Saved windowX is the main column's x, not the window's.
-const MAIN_W = 700, SIDE_W = 300;
+// the history sidebar can slide out left or right. The panel takes its width from the
+// window (styles.css); src/panel-size.js has the numbers that both must share. Saved
+// windowX is the main column's x, not the window's.
 const WINDOW_TITLE = 'cue';
+let panelWish = { w: null, h: null }; // what the person dragged; null = the normal size
+let panelNow = { w: panelSize.NORMAL_W, h: null }; // the wish on the screen of now
+let panelScreen = ''; // the screen that the panel is on (panelSize.screenKey)
+
+function columnPlace() {
+  const [x, y] = win.getPosition();
+  return { x: x + panelSize.SIDE_W, y };
+}
 
 function saveWindowPosition() {
   if (!win || win.isDestroyed()) return;
-  const [x, y] = win.getPosition();
-  store.setSettings({ windowX: x + SIDE_W, windowY: y });
+  const { x, y } = columnPlace();
+  store.setSettings({ windowX: x, windowY: y, windowScreen: panelScreen });
+}
+
+// The height goes to the page as a number (null = as high as the answer); the width is the window's.
+function sendPanelSize() {
+  send('panel:size', { h: panelNow.h, normal: panelWish.w === null && panelWish.h === null });
+}
+
+// The wish again on the screen where the panel is now: after a drag to another screen, and when a screen goes
+// away or changes its resolution or scale. A panel that fits stays where it is.
+function refitPanel({ screenChanged = false } = {}) {
+  if (!win || win.isDestroyed()) return;
+  const at = columnPlace();
+  const display = screen.getDisplayMatching(panelSize.panelRect(at, panelNow));
+  const size = panelSize.fit(panelWish, display.workArea);
+  const same = size.w === panelNow.w && size.h === panelNow.h;
+  panelScreen = panelSize.screenKey(display);
+  panelNow = size;
+  const to = same && !screenChanged ? at : panelSize.place(at, size, display.workArea);
+  win.setBounds(panelSize.windowBounds(to, size, display.workArea));
+  sendPanelSize();
+}
+
+let screenChangeTimer = null;
+function watchScreens() {
+  const changed = () => {
+    clearTimeout(screenChangeTimer);
+    // The system moves windows itself first. Only a screen that is really another one counts: the Dock or the
+    // taskbar that comes and goes is no reason to move cue.
+    screenChangeTimer = setTimeout(() => {
+      if (!win || win.isDestroyed()) return;
+      const display = screen.getDisplayMatching(panelSize.panelRect(columnPlace(), panelNow));
+      if (panelSize.screenKey(display) !== panelScreen) refitPanel({ screenChanged: true });
+    }, 500);
+  };
+  screen.on('display-removed', changed);
+  screen.on('display-metrics-changed', changed);
 }
 
 function createWindow() {
-  const { workArea } = screen.getPrimaryDisplay();
-  const W = SIDE_W + MAIN_W + SIDE_W, H = 600;
-
   const savedSettings = store.getSettings();
-  let startX = Math.round(workArea.x + (workArea.width - MAIN_W) / 2);
-  let startY = workArea.y + 6;
-
-  if (savedSettings.windowX !== null && savedSettings.windowY !== null) {
-    const clampedX = Math.max(workArea.x - MAIN_W + 100, Math.min(savedSettings.windowX, workArea.x + workArea.width - 100));
-    // Keep the whole window on screen, not just a 40px sliver of it. The old
-    // `- 40` let a 600px-tall window sit at y=607 on a 960px display, pushing
-    // the composer and action row off the bottom edge with no way to reach them.
-    const clampedY = Math.max(workArea.y, Math.min(savedSettings.windowY, workArea.y + workArea.height - H));
-    startX = clampedX;
-    startY = clampedY;
-  }
+  panelWish = panelSize.readWish(savedSettings);
+  const hasPlace = savedSettings.windowX !== null && savedSettings.windowY !== null;
+  const savedPlace = hasPlace ? { x: savedSettings.windowX, y: savedSettings.windowY } : null;
+  const wanted = panelSize.fit(panelWish, { width: Infinity, height: Infinity });
+  const display = savedPlace ? screen.getDisplayMatching(panelSize.panelRect(savedPlace, wanted)) : screen.getPrimaryDisplay();
+  const { workArea } = display;
+  panelNow = panelSize.fit(panelWish, workArea);
+  panelScreen = panelSize.screenKey(display);
+  // A settings file from before 0.2.38 does not name the screen: its place counts when the panel is still on one.
+  const parked = savedSettings.windowScreen
+    ? savedSettings.windowScreen === panelScreen
+    : hasPlace && savedPlace.x < workArea.x + workArea.width && savedPlace.x + wanted.w > workArea.x;
+  const startAt = panelSize.place(savedPlace, panelNow, workArea, { parked });
 
   const winOptions = {
-    width: W,
-    height: H,
-    x: startX - SIDE_W,
-    y: startY,
+    ...panelSize.windowBounds(startAt, panelNow, workArea),
     enableLargerThanScreen: true,
     // The window is shown inactive and never takes focus, so without this macOS spends the
     // first click only activating it and a press on the drag handle does nothing.
@@ -365,6 +405,9 @@ function createWindow() {
   }
 
   win = new BrowserWindow(winOptions);
+  // Windows makes a new window no wider than the screen, and the panel takes its width from the window: with a
+  // scale of 150 % or a wide panel it came out too narrow. The same bounds again are taken as they are.
+  win.setBounds(panelSize.windowBounds(startAt, panelNow, workArea));
   // An update message waiting for an answer is shown again in a new or reloaded page.
   win.webContents.on('did-finish-load', resendUpdateMessages);
 
@@ -411,6 +454,7 @@ function createWindow() {
     if (items.length && win && !win.isDestroyed()) Menu.buildFromTemplate(items).popup({ window: win });
   });
   win.webContents.on('did-finish-load', () => {
+    sendPanelSize();
     win.showInactive();
     win.setTitle(WINDOW_TITLE);
     if (restoredTurns.length) {
@@ -1879,12 +1923,62 @@ ipcMain.on('window:drag-start', () => {
 ipcMain.on('window:drag-end', () => {
   if (!windowDrag) return;
   stopWindowDrag();
+  refitPanel();
   saveWindowPosition();
 });
 function stopWindowDrag() {
   clearInterval(windowDrag);
   windowDrag = null;
 }
+// A drag at an edge or a corner of the panel. Same way as the window drag: main follows the pointer until the
+// renderer says stop, because the window itself changes under it. `height` is the panel as it is drawn now.
+let panelDrag = null;
+ipcMain.on('panel:resize-start', (_e, edge, height) => {
+  if (!win || win.isDestroyed() || !panelSize.EDGES.includes(edge) || !Number.isFinite(height)) return;
+  stopPanelDrag();
+  const cursor = screen.getCursorScreenPoint();
+  const from = { ...columnPlace(), w: panelNow.w, h: height };
+  const { workArea } = screen.getDisplayMatching(panelSize.panelRect(from, panelNow));
+  let last = cursor;
+  panelDrag = setInterval(() => {
+    if (!win || win.isDestroyed()) { stopPanelDrag(); return; }
+    const p = screen.getCursorScreenPoint();
+    if (p.x === last.x && p.y === last.y) return; // a press with no move changes nothing (the double press)
+    last = p;
+    const to = panelSize.resize(edge, from, p.x - cursor.x, p.y - cursor.y, workArea);
+    panelWish = { w: to.w === null ? panelWish.w : to.w, h: to.h === null ? panelWish.h : to.h };
+    panelNow = { w: to.w === null ? panelNow.w : to.w, h: to.h === null ? panelNow.h : to.h };
+    win.setBounds(panelSize.windowBounds(to, panelNow, workArea));
+    sendPanelSize();
+  }, 16);
+});
+ipcMain.on('panel:resize-end', () => {
+  if (!panelDrag) return;
+  stopPanelDrag();
+  savePanelSize();
+});
+function stopPanelDrag() {
+  clearInterval(panelDrag);
+  panelDrag = null;
+}
+function savePanelSize() {
+  store.setSettings({ panelW: panelWish.w, panelH: panelWish.h });
+  saveWindowPosition();
+}
+// Back to the normal size: a double press on an edge, or the button in Settings. The middle stays where it is.
+ipcMain.on('panel:size-normal', () => {
+  if (!win || win.isDestroyed()) return;
+  stopPanelDrag();
+  const at = columnPlace();
+  const { workArea } = screen.getDisplayMatching(panelSize.panelRect(at, panelNow));
+  const before = panelNow.w;
+  panelWish = { w: null, h: null };
+  panelNow = panelSize.fit(panelWish, workArea);
+  const to = panelSize.place({ x: at.x + (before - panelNow.w) / 2, y: at.y }, panelNow, workArea);
+  win.setBounds(panelSize.windowBounds(to, panelNow, workArea));
+  sendPanelSize();
+  savePanelSize();
+});
 // Only the system settings panes. Windows: Settings opened behind the always-on-top overlay, so cue's guide
 // covered the switch it asked for (blind test r2 #19). cue steps back (not on top) until the person clicks it.
 ipcMain.on('open-pane', (e, url) => {
@@ -2183,6 +2277,7 @@ function launchApp() {
   registerShortcuts();
   startupChecks();
   createTrayOnce();
+  watchScreens();
   // cue was started with "Report a Bug" from its icon. An open permission window has the page itself.
   if (!permWin) report.openWaiting();
 }
